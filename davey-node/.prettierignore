@@ -6,3 +6,4 @@
 *.js
 pnpm-lock.yaml
 index.d.ts
+davey.wasi.d.cts
