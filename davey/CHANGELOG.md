@@ -2,10 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 0.2.1 - 2026-12-11
+
+### Added:
+
+- `aws-lc` feature to use AWS-LC for media encryption and decryption on supported native targets. ([#28](https://github.com/Snazzah/davey/pull/28))
+
+### Changed:
+
+- Faster H.264/H.265 start-code scanning. ([#27](https://github.com/Snazzah/davey/pull/27))
+- Media counters are now indexed directly by media type. ([#30](https://github.com/Snazzah/davey/pull/30))
 
 ### Fixed:
 
+- The welcomed group is no longer deleted from storage along with the pending group when processing a welcome. ([#31](https://github.com/Snazzah/davey/pull/31))
+- The H.264 PPS ID scan is now bounded to the current NAL unit, and slices without a complete PPS ID are fully encrypted. ([#32](https://github.com/Snazzah/davey/pull/32))
+- Secrets are no longer written to trace logs.
 - Media key material is now zeroized once it is replaced, erased or dropped. This covers the hash ratchet's secrets, derived keys and nonces, HKDF intermediates, the encryptor's key domain identity and the AES-GCM cipher state.
 - The stored MLS group state is now zeroized when the session is reset or dropped.
 - `SigningKeyPair` now zeroizes its private key when dropped. Since it now implements `Drop`, its fields can no longer be moved out of it, use `std::mem::take` instead.

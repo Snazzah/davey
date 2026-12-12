@@ -2,11 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 0.2.1 - 2026-12-11
+
+### Added:
+
+- Windows ARM64 wheels. ([#26](https://github.com/Snazzah/davey/pull/26))
+
+### Changed:
+
+- Faster H.264/H.265 start-code scanning. ([#27](https://github.com/Snazzah/davey/pull/27))
 
 ### Fixed:
 
 - Fixed zeroizing secrets in the internal `davey` crate.
+- The welcomed group is no longer deleted from storage along with the pending group when processing a welcome. ([#31](https://github.com/Snazzah/davey/pull/31))
+- The H.264 PPS ID scan is now bounded to the current NAL unit, and slices without a complete PPS ID are fully encrypted. ([#32](https://github.com/Snazzah/davey/pull/32))
 
 ## 0.2.0 - 2026-11-01
 
