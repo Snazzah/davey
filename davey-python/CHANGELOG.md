@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed:
+
+- Fixed zeroizing secrets in the internal `davey` crate.
+
 ## 0.2.0 - 2026-11-01
 
 ### Breaking:

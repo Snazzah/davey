@@ -25,10 +25,10 @@ impl SigningKeyPair {
 }
 
 impl From<davey::SigningKeyPair> for SigningKeyPair {
-  fn from(skp: davey::SigningKeyPair) -> Self {
+  fn from(mut skp: davey::SigningKeyPair) -> Self {
     SigningKeyPair {
-      private: skp.private,
-      public: skp.public,
+      private: std::mem::take(&mut skp.private),
+      public: std::mem::take(&mut skp.public),
     }
   }
 }

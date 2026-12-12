@@ -40,8 +40,8 @@ impl DaveSession {
       NonZeroU16::new(protocol_version).ok_or(py_value_error!("Unsupported protocol version"))?;
 
     let signing_key_pair = key_pair.map(|kp| davey::SigningKeyPair {
-      private: kp.private.to_vec(),
-      public: kp.public.to_vec(),
+      private: kp.private,
+      public: kp.public,
     });
 
     let session = davey::DaveSession::new(
@@ -70,8 +70,8 @@ impl DaveSession {
       NonZeroU16::new(protocol_version).ok_or(py_value_error!("Unsupported protocol version"))?;
 
     let signing_key_pair = key_pair.map(|kp| davey::SigningKeyPair {
-      private: kp.private.to_vec(),
-      public: kp.public.to_vec(),
+      private: kp.private,
+      public: kp.public,
     });
 
     self

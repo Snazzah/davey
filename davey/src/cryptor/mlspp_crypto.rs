@@ -16,6 +16,7 @@ use openmls::prelude::{
 };
 use sha2::Sha256;
 use tracing::{debug, trace};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::errors::InvalidLength;
 
@@ -26,23 +27,30 @@ pub struct KdfLabel {
   context: VLBytes,
 }
 
+/// Output length of SHA-256
+const HASH_LENGTH: usize = 32;
+
 // https://github.com/cisco/mlspp/blob/f7924fc87f77f60a0ea8488615c9fb46c7b386e6/lib/hpke/src/hkdf.cpp#L63
-fn hkdf_expand(prk: &[u8], info: &[u8], size: usize) -> Result<Vec<u8>, InvalidLength> {
-  let mut okm: Vec<u8> = vec![];
+fn hkdf_expand(prk: &[u8], info: &[u8], size: usize) -> Result<Zeroizing<Vec<u8>>, InvalidLength> {
+  // Whole blocks are reserved up front, growing would leave an unwiped copy behind
+  let mut okm = Zeroizing::new(Vec::with_capacity(size.next_multiple_of(HASH_LENGTH)));
   let mut i: u8 = 0;
-  let mut ti: Vec<u8> = vec![];
+  let mut ti = Zeroizing::new([0u8; HASH_LENGTH]);
   while okm.len() < size {
-    i += 1;
-    let mut block: Vec<u8> = vec![];
-    block.append(&mut ti);
-    block.extend_from_slice(info);
-    block.push(i);
-
     let mut hmac = Hmac::<Sha256>::new_from_slice(prk).map_err(|_| InvalidLength)?;
-    hmac.update(&block);
-    ti = hmac.finalize().into_bytes().to_vec();
+    // T(1) has no previous block
+    if i != 0 {
+      hmac.update(ti.as_slice());
+    }
+    i += 1;
+    hmac.update(info);
+    hmac.update(&[i]);
 
-    okm.extend_from_slice(&ti);
+    let mut output = hmac.finalize().into_bytes();
+    ti.copy_from_slice(&output);
+    output.as_mut_slice().zeroize();
+
+    okm.extend_from_slice(ti.as_slice());
   }
 
   okm.resize(size, 0);
@@ -55,7 +63,7 @@ fn expand_with_label(
   label: &str,
   context: &[u8],
   length: usize,
-) -> Result<Vec<u8>, InvalidLength> {
+) -> Result<Zeroizing<Vec<u8>>, InvalidLength> {
   let mls_label = format!("MLS 1.0 {label}");
   trace!(
     "KDF expand with label \"{}\" with context {:x?}",
@@ -80,7 +88,7 @@ pub fn derive_tree_secret(
   label: &str,
   generation: u32,
   length: usize,
-) -> Result<Vec<u8>, InvalidLength> {
+) -> Result<Zeroizing<Vec<u8>>, InvalidLength> {
   debug!(
     "Derive tree secret with label \"{}\" in generation {} of length {}",
     label, generation, length

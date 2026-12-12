@@ -11,6 +11,7 @@ use cipher::{
 };
 use core::marker::PhantomData;
 use ghash::{GHash, universal_hash::UniversalHash};
+use zeroize::Zeroize;
 
 use aes::{Aes128, Aes256, cipher::consts::U12};
 
@@ -126,6 +127,7 @@ where
     cipher.encrypt_block(&mut ghash_key);
 
     let ghash = GHash::new(&ghash_key);
+    ghash_key.as_mut_slice().zeroize();
 
     Self {
       cipher,

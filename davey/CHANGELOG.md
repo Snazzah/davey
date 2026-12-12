@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed:
+
+- Media key material is now zeroized once it is replaced, erased or dropped. This covers the hash ratchet's secrets, derived keys and nonces, HKDF intermediates, the encryptor's key domain identity and the AES-GCM cipher state.
+- The stored MLS group state is now zeroized when the session is reset or dropped.
+- `SigningKeyPair` now zeroizes its private key when dropped. Since it now implements `Drop`, its fields can no longer be moved out of it, use `std::mem::take` instead.
+
 ## 0.2.0 - 2026-11-01
 
 ### Breaking:

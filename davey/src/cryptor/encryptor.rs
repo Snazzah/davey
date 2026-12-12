@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use tracing::{debug, warn};
+use zeroize::Zeroizing;
 
 use crate::errors::EncryptorEncryptError;
 
@@ -35,7 +36,7 @@ pub struct EncryptionStats {
 
 pub struct Encryptor {
   ratchet: Option<HashRatchet>,
-  key_domain_identity: Option<Vec<u8>>,
+  key_domain_identity: Option<Zeroizing<Vec<u8>>>,
   cryptor: Option<AeadCipher>,
   current_key_generation: u32,
   truncated_nonce: u32,
@@ -58,8 +59,9 @@ impl Encryptor {
 
   pub fn set_key_ratchet(&mut self, ratchet: HashRatchet) {
     // only a new key domain may restart the nonce sequence, a repeat would reuse nonces
-    if self.key_domain_identity.as_deref() != Some(ratchet.domain_identity()) {
-      self.key_domain_identity = Some(ratchet.domain_identity().to_vec());
+    let key_domain_identity = self.key_domain_identity.as_ref().map(|id| id.as_slice());
+    if key_domain_identity != Some(ratchet.domain_identity()) {
+      self.key_domain_identity = Some(Zeroizing::new(ratchet.domain_identity().to_vec()));
       self.current_key_generation = 0;
       self.truncated_nonce = 0;
     } else {

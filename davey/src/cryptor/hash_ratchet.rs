@@ -1,24 +1,27 @@
 use std::collections::HashMap;
 use tracing::debug;
+use zeroize::Zeroizing;
 
 use crate::errors::{GetKeyError, InvalidLength};
 
 use super::mlspp_crypto::derive_tree_secret;
 
+type Secret = Zeroizing<Vec<u8>>;
+
 /// An implementation of libdave's HashRatchet.
 pub struct HashRatchet {
-  next_secret: Vec<u8>,
+  next_secret: Secret,
   next_generation: u32,
-  cache: HashMap<u32, (Vec<u8>, Vec<u8>)>,
-  domain_identity: Vec<u8>,
+  cache: HashMap<u32, (Secret, Secret)>,
+  domain_identity: Secret,
 }
 
 impl HashRatchet {
   pub fn new(secret: Vec<u8>) -> Self {
     Self {
       next_generation: 0,
-      domain_identity: secret.clone(),
-      next_secret: secret,
+      domain_identity: Zeroizing::new(secret.clone()),
+      next_secret: Zeroizing::new(secret),
       cache: HashMap::new(),
     }
   }

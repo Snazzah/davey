@@ -12,10 +12,10 @@ pub struct SigningKeyPair {
 /// Create a P256 signing key pair.
 #[napi]
 pub fn generate_p256_keypair() -> napi::Result<SigningKeyPair> {
-  let signing_key_pair = davey::SigningKeyPair::generate();
+  let mut signing_key_pair = davey::SigningKeyPair::generate();
 
   Ok(SigningKeyPair {
-    private: Buffer::from(signing_key_pair.private),
-    public: Buffer::from(signing_key_pair.public),
+    private: Buffer::from(std::mem::take(&mut signing_key_pair.private)),
+    public: Buffer::from(std::mem::take(&mut signing_key_pair.public)),
   })
 }

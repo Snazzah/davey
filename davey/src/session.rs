@@ -16,8 +16,10 @@ use std::{
   collections::{HashMap, HashSet},
   fmt::Debug,
   num::NonZeroU16,
+  sync::PoisonError,
 };
 use tracing::{debug, trace, warn};
+use zeroize::Zeroize;
 
 use crate::{
   errors::*, generate_key_fingerprint, pairwise_fingerprints_internal,
@@ -226,13 +228,9 @@ impl DaveSession {
   pub fn reset(&mut self) -> Result<(), ResetError> {
     debug!("Resetting MLS session");
 
-    // Delete group
-    if let Some(mut group) = self.group.take() {
-      group.delete(self.provider.storage())?;
-    }
-
-    // Clear storage
-    self.provider.storage().values.write().unwrap().clear();
+    // Delete group, its stored state goes with the storage
+    self.group = None;
+    self.wipe_storage();
 
     self.join_key_package_ref = None;
     self.pending_commit_bytes = None;
@@ -240,6 +238,20 @@ impl DaveSession {
     self.status = SessionStatus::INACTIVE;
 
     Ok(())
+  }
+
+  /// Clears the storage, wiping the stored group secrets from memory first.
+  fn wipe_storage(&self) {
+    let mut values = self
+      .provider
+      .storage()
+      .values
+      .write()
+      .unwrap_or_else(PoisonError::into_inner);
+    for value in values.values_mut() {
+      value.zeroize();
+    }
+    values.clear();
   }
 
   /// The DAVE protocol version used for this session.
@@ -1219,5 +1231,11 @@ impl Debug for DaveSession {
       .field("is_ready", &self.is_ready)
       .field("status", &self.status)
       .finish()
+  }
+}
+
+impl Drop for DaveSession {
+  fn drop(&mut self) {
+    self.wipe_storage();
   }
 }
