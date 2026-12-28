@@ -76,6 +76,23 @@ impl TestExternalSender {
       .tls_serialize_detached()
       .unwrap()
   }
+
+  /// Returns the payload of an append [dave_mls_proposals (27)](https://daveprotocol.com/#dave_mls_proposals-27)
+  /// message proposing to remove the member at `leaf_index`.
+  fn propose_remove(&self, epoch: u64, leaf_index: LeafNodeIndex) -> Vec<u8> {
+    let message = ExternalProposal::new_remove::<OpenMlsRustCrypto>(
+      leaf_index,
+      self.group_id.clone(),
+      GroupEpoch::from(epoch),
+      &self.signer,
+      SenderExtensionIndex::new(0),
+    )
+    .unwrap();
+
+    VLBytes::new(message.tls_serialize_detached().unwrap())
+      .tls_serialize_detached()
+      .unwrap()
+  }
 }
 
 /// libdave: `TestSession::InitAndSetExternalSender` in
@@ -379,4 +396,62 @@ fn proposals_without_state_reports_error() {
     session.process_proposals(ProposalsOperationType::APPEND, &[], None),
     Err(ProcessProposalsError::NoGroup)
   ));
+}
+
+#[test]
+fn own_commit_with_update_path_must_match_prepared_commit() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+
+  establish_group(&external_sender, &mut a, &mut b);
+
+  // removing a member gives the commit an update path
+  let propose_remove_b = external_sender.propose_remove(1, b.own_leaf_index().unwrap());
+  let first_commit = prepare_commit(&mut a, &propose_remove_b, &[USER_A, USER_B]);
+
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+
+  assert!(matches!(
+    a.process_commit(&first_commit),
+    Err(ProcessCommitError::OwnCommitMismatch)
+  ));
+}
+
+#[test]
+fn own_commit_with_revoked_proposal_must_match_prepared_commit() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  let mut d = init_and_set_external_sender(USER_D, &external_sender, TEST_GROUP_ID);
+
+  establish_group(&external_sender, &mut a, &mut b);
+
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  let first_commit = prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+
+  let proposal_ref = a
+    .group()
+    .unwrap()
+    .pending_proposals()
+    .next()
+    .unwrap()
+    .proposal_reference_ref()
+    .tls_serialize_detached()
+    .unwrap();
+  let revoked = VLBytes::new(proposal_ref).tls_serialize_detached().unwrap();
+  a.process_proposals(ProposalsOperationType::REVOKE, &revoked, None)
+    .unwrap();
+
+  let propose_add_d = external_sender.propose_add(1, &d.create_key_package().unwrap());
+  let second_commit = prepare_commit(&mut a, &propose_add_d, &[USER_A, USER_B, USER_D]);
+
+  assert!(matches!(
+    a.process_commit(&first_commit),
+    Err(ProcessCommitError::OwnCommitMismatch)
+  ));
+  assert!(a.process_commit(&second_commit).unwrap());
 }

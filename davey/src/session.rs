@@ -746,29 +746,32 @@ impl DaveSession {
       return Err(ProcessCommitError::UnexpectedSenderType);
     };
 
+    let is_own_leaf = committer == group.own_leaf_index();
+    let own_commit_error = || match &self.pending_commit_bytes {
+      Some(_) => ProcessCommitError::OwnCommitMismatch,
+      None => ProcessCommitError::NoPendingCommit,
+    };
+
     match group.process_message(&self.provider, protocol_message) {
       Ok(message) => match message.into_content() {
+        // This is our own commit, so merge our pending commit instead.
+        ProcessedMessageContent::OwnPendingCommit if is_own_commit => {
+          debug!("Found own commit, merging pending commit instead.");
+          let Some(staged_commit) = group.pending_commit() else {
+            return Err(ProcessCommitError::NoPendingCommit);
+          };
+          validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
+          group.merge_pending_commit(&self.provider)?;
+        }
+        // openmls stages our own commits when they have no update path, even if they aren't pending.
+        _ if is_own_leaf => return Err(own_commit_error()),
         ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
           validate_staged_commit(group, &staged_commit, committer)?;
           group.merge_staged_commit(&self.provider, *staged_commit)?;
         }
         _ => return Err(ProcessCommitError::ProcessedMessageNotStagedCommit),
       },
-      Err(ProcessMessageError::InvalidCommit(StageCommitError::OwnCommit)) => {
-        // This is our own commit, so merge our pending commit instead.
-        match &self.pending_commit_bytes {
-          Some(expected) if expected.as_slice() == commit => {
-            debug!("Found own commit, merging pending commit instead.");
-            let Some(staged_commit) = group.pending_commit() else {
-              return Err(ProcessCommitError::NoPendingCommit);
-            };
-            validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
-            group.merge_pending_commit(&self.provider)?;
-          }
-          Some(_) => return Err(ProcessCommitError::OwnCommitMismatch),
-          None => return Err(ProcessCommitError::NoPendingCommit),
-        }
-      }
+      Err(ProcessMessageError::InvalidCommit(_)) if is_own_leaf => return Err(own_commit_error()),
       Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
     }
     self.pending_commit_bytes = None;
@@ -997,7 +1000,7 @@ impl DaveSession {
       .map_err(UpdateRatchetsError::ExportingSecretFailed)?;
 
     trace!("Got base secret for user {:?}", user_id);
-    Ok(HashRatchet::new(base_secret))
+    Ok(HashRatchet::new(base_secret.as_slice().to_vec()))
   }
 
   /// End-to-end encrypt a packet.
