@@ -117,10 +117,7 @@ pub fn process_frame_h264(processor: &mut OutboundFrameProcessor, frame: &[u8]) 
 
   let mut nalu_index_pair = next_h26x_nalu_index(frame, 0);
   while let Some((nal_unit_start_index, _start_code_size)) = nalu_index_pair.take() {
-    if nal_unit_start_index >= frame.len() - 1 {
-      break;
-    }
-
+    // a start code is always followed by at least the one byte NAL unit header
     let nal_type = frame[nal_unit_start_index] & NAL_HEADER_TYPE_MASK;
 
     // copy the start code and then the NAL unit

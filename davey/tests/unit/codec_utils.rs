@@ -348,7 +348,6 @@ fn h264_accepts_leading_zero_bytes() {
 
 /// libdave: [`CodecUtilsTests.H264KeepsTrailingOneByteNalUnit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L500)
 #[test]
-#[ignore = "libdave parity: a trailing one byte NAL unit is dropped"]
 fn h264_keeps_trailing_one_byte_nal_unit() {
   // end of sequence NAL units are only their header byte
   let frame = from_hex("0000000161e0fafa0000010a");
