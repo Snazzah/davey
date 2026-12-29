@@ -1322,3 +1322,122 @@ fn empty_append_with_stale_queued_add_keeps_queue() {
   let commit = revoke(&mut a, &propose_add_c).unwrap().unwrap().commit;
   expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_D]);
 }
+
+/// libdave: [`MlsSessionTests.SessionProposalsDoNotCommitStaleQueuedAdd`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L662)
+#[test]
+fn proposals_do_not_commit_stale_queued_add() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+
+  let propose_add_c = propose_add_for(&external_sender, 0, USER_C);
+  prepare_commit(&mut a, &propose_add_c, EVERYONE);
+
+  // c disconnects before an unrelated add arrives
+  // libdave: "Unexpected user ID in add proposal"
+  let propose_add_b = propose_add_for(&external_sender, 0, USER_B);
+  assert!(matches!(
+    append(&mut a, &propose_add_b, &[USER_A, USER_B]),
+    Err(ProcessProposalsError::UnexpectedUser(USER_C))
+  ));
+
+  // once the voice gateway revokes c's add, b's add can be queued and committed
+  assert!(revoke(&mut a, &propose_add_c).unwrap().is_none());
+  let commit = prepare_commit(&mut a, &propose_add_b, &[USER_A, USER_B]);
+  expect_commit(&mut a, &commit, &[USER_A, USER_B]);
+}
+
+/// libdave: [`MlsSessionTests.SessionRevokeDoesNotCommitStaleQueuedAdd`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L694)
+#[test]
+fn revoke_does_not_commit_stale_queued_add() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+
+  let propose_add_b = propose_add_for(&external_sender, 0, USER_B);
+  let propose_add_c = propose_add_for(&external_sender, 0, USER_C);
+  prepare_commit(&mut a, &propose_add_c, EVERYONE);
+  prepare_commit(&mut a, &propose_add_b, EVERYONE);
+
+  // rebuilding after the revoke must not commit c's add now that c has disconnected
+  // libdave: "Unexpected user ID in add proposal"
+  assert!(matches!(
+    a.process_proposals(
+      ProposalsOperationType::REVOKE,
+      &revoke_payload(&propose_add_b),
+      Some(&[USER_A, USER_B]),
+    ),
+    Err(ProcessProposalsError::UnexpectedUser(USER_C))
+  ));
+}
+
+/// libdave: [`MlsSessionTests.SessionCommitSupersededByEmptyAppendIsRetained`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L952)
+#[test]
+fn commit_superseded_by_empty_append_is_retained() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+  let first_commit = prepare_commit(&mut a, &propose_add_c, EVERYONE);
+  prepare_commit(&mut a, &empty_append(), EVERYONE);
+
+  expect_commit(&mut a, &first_commit, &[USER_A, USER_B, USER_C]);
+}
+
+/// libdave: [`MlsSessionTests.SessionOwnCommitRejectedAfterDuplicateAndPartialRevoke`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L999)
+#[test]
+fn own_commit_rejected_after_duplicate_and_partial_revoke() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_x = propose_add_for(&external_sender, 1, USER_C);
+  prepare_commit(&mut a, &propose_add_x, EVERYONE);
+  let propose_add_y = propose_add_for(&external_sender, 1, USER_D);
+  let commit_xy = prepare_commit(&mut a, &propose_add_y, EVERYONE);
+
+  // neither the duplicate add nor the revoke of a proposal that is not queued is applied
+  assert!(append(&mut a, &propose_add_y, EVERYONE).is_err());
+  let propose_add_z = propose_add_for(&external_sender, 1, USER_E);
+  assert!(
+    revoke(
+      &mut a,
+      &combine_proposals(&[&propose_add_x, &propose_add_z])
+    )
+    .is_err()
+  );
+
+  // x disconnects, so the commit that is still pending can no longer add it
+  assert!(matches!(
+    a.process_commit(&commit_xy, Some(&[USER_A, USER_B, USER_D])),
+    Err(ProcessCommitError::UnexpectedUser(USER_C))
+  ));
+  assert!(!a.get_user_ids().unwrap().contains(&USER_C));
+}
+
+/// libdave: [`MlsSessionTests.SessionCommitRemovingDisconnectedUserIsAccepted`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L1086)
+#[test]
+fn commit_removing_disconnected_user_is_accepted() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let (mut a, mut b) = established_group_of_three(&external_sender);
+
+  // c disconnects and the voice gateway proposes its removal; a commit with a remove carries an
+  // update path that rewrites the committer's leaf
+  let propose_remove_c = external_sender.propose_remove(2, LeafNodeIndex::new(2));
+  prepare_commit(&mut a, &propose_remove_c, &[USER_A, USER_B]);
+  let remove_commit_welcome = append(&mut b, &propose_remove_c, &[USER_A, USER_B])
+    .unwrap()
+    .expect("a commit should be produced");
+  assert!(remove_commit_welcome.welcome.is_none());
+
+  for session in [&mut a, &mut b] {
+    assert!(
+      session
+        .process_commit(&remove_commit_welcome.commit, Some(&[USER_A, USER_B]))
+        .unwrap()
+    );
+    let user_ids: HashSet<u64> = session.get_user_ids().unwrap().into_iter().collect();
+    assert_eq!(user_ids, HashSet::from([USER_A, USER_B]));
+  }
+  assert_eq!(
+    a.get_epoch_authenticator().unwrap().as_slice(),
+    b.get_epoch_authenticator().unwrap().as_slice()
+  );
+}
