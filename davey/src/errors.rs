@@ -117,6 +117,8 @@ pub enum ProcessProposalsError {
   UnexpectedSenderType,
   #[error("proposal was not an add or remove proposal")]
   UnexpectedProposalType,
+  #[error("proposal is already queued")]
+  DuplicateProposal,
   #[error("failed to process message: {0}")]
   MessageProcessingFailed(#[from] ProcessMessageError<MemoryStorageError>),
   #[error("failed to convert credential content to user id: {0}")]
@@ -205,6 +207,10 @@ pub enum ProcessCommitError {
   OwnCommitMismatch,
   #[error("commit contains a non-ref proposal")]
   UnexpectedNonRefProposal,
+  #[error("commit does not cover all queued proposals")]
+  QueuedProposalsNotCovered,
+  #[error("commit changes the credential of the committer")]
+  CommitterCredentialChanged,
   #[error("invalid commit roster: {0}")]
   InvalidRoster(#[from] RosterError),
   #[error("failed to update ratchets: {0}")]

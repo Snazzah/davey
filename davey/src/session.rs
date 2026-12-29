@@ -16,7 +16,7 @@ use std::{
   collections::{HashMap, HashSet},
   fmt::Debug,
   num::NonZeroU16,
-  sync::PoisonError,
+  sync::{PoisonError, RwLockWriteGuard},
 };
 use tracing::{debug, trace, warn};
 use zeroize::Zeroize;
@@ -255,16 +255,26 @@ impl DaveSession {
 
   /// Clears the storage, wiping the stored group secrets from memory first.
   fn wipe_storage(&self) {
-    let mut values = self
+    wipe_values(&mut self.storage_values());
+  }
+
+  fn storage_values(&self) -> RwLockWriteGuard<'_, HashMap<Vec<u8>, Vec<u8>>> {
+    self
       .provider
       .storage()
       .values
       .write()
-      .unwrap_or_else(PoisonError::into_inner);
-    for value in values.values_mut() {
-      value.zeroize();
+      .unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// Restores the storage from a snapshot, and the group along with it.
+  /// The snapshot is left with the replaced values.
+  fn restore_group(&mut self, snapshot: &mut HashMap<Vec<u8>, Vec<u8>>) {
+    std::mem::swap(&mut *self.storage_values(), snapshot);
+    match MlsGroup::load(self.provider.storage(), &self.group_id) {
+      Ok(Some(group)) => self.group = Some(group),
+      result => warn!("Failed to restore group: {:?}", result.err()),
     }
-    values.clear();
   }
 
   /// The DAVE protocol version used for this session.
@@ -461,6 +471,8 @@ impl DaveSession {
 
   /// Process proposals from [dave_mls_proposals (27)](https://daveprotocol.com/#dave_mls_proposals-27).
   /// If the user wants to validate that all users in proposals are expected to be in the group, pass them in `expected_user_ids`.
+  /// This includes users in proposals that were queued by earlier calls.
+  /// The proposals are applied completely or not at all, an error leaves the queued proposals and pending commit untouched.
   /// If a [CommitWelcome] is returned, the user should send a [dave_mls_commit_welcome (28)](https://daveprotocol.com/#dave_mls_commit_welcome-28) to the gateway.
   pub fn process_proposals(
     &mut self,
@@ -471,6 +483,11 @@ impl DaveSession {
     let Some(group) = &mut self.group else {
       return Err(ProcessProposalsError::NoGroup);
     };
+
+    // Work on a copy of the queue, so a refused message leaves the group untouched
+    let mut next_queue: Vec<QueuedProposal> = group.pending_proposals().cloned().collect();
+    let mut appended: Vec<QueuedProposal> = Vec::new();
+    let mut revoked: Vec<ProposalRef> = Vec::new();
 
     debug!("Processing proposals, optype {:?}", operation_type);
 
@@ -513,24 +530,17 @@ impl DaveSession {
               return Err(ProcessProposalsError::UnexpectedProposalType);
             }
 
+            // A second copy would stay queued after the proposal is revoked
+            if next_queue
+              .iter()
+              .any(|queued| queued.proposal_reference_ref() == proposal.proposal_reference_ref())
+            {
+              return Err(ProcessProposalsError::DuplicateProposal);
+            }
+
             if let Proposal::Add(add_proposal) = proposal.proposal() {
-              let incoming_user_id = u64::from_be_bytes(
-                add_proposal
-                  .key_package()
-                  .leaf_node()
-                  .credential()
-                  .serialized_content()
-                  .try_into()
-                  .map_err(ProcessProposalsError::CredentialContentConvertFailed)?,
-              );
-
-              debug!("Storing add proposal for user {incoming_user_id}");
-
-              if let Some(ids) = expected_user_ids
-                && !ids.contains(&incoming_user_id)
-              {
-                return Err(ProcessProposalsError::UnexpectedUser(incoming_user_id));
-              }
+              let incoming_user_id = added_user_id(add_proposal)?;
+              debug!("Queueing add proposal for user {incoming_user_id}");
             } else if let Proposal::Remove(remove_proposal) = proposal.proposal() {
               let leaf_index = remove_proposal.removed();
               let member = group.member(leaf_index);
@@ -547,13 +557,12 @@ impl DaveSession {
                 }
               };
               debug!(
-                "Storing remove proposal for user {outgoing_user_id} (leaf index: {leaf_index})",
+                "Queueing remove proposal for user {outgoing_user_id} (leaf index: {leaf_index})",
               );
             }
 
-            group
-              .store_pending_proposal(self.provider.storage(), *proposal)
-              .map_err(ProcessProposalsError::StorePendingProposalFailed)?;
+            next_queue.push((*proposal).clone());
+            appended.push(*proposal);
           }
           _ => return Err(ProcessProposalsError::MessageNotProposal),
         }
@@ -566,13 +575,62 @@ impl DaveSession {
         remaining_bytes = leftover;
 
         debug!("Removing pending proposal {:?}", proposal_ref);
-        group.remove_pending_proposal(self.provider.storage(), &proposal_ref)?;
+        let Some(index) = next_queue
+          .iter()
+          .position(|queued| queued.proposal_reference_ref() == &proposal_ref)
+        else {
+          return Err(RemoveProposalError::ProposalNotFound.into());
+        };
+        next_queue.remove(index);
+        revoked.push(proposal_ref);
       }
     }
 
+    if let Some(ids) = expected_user_ids {
+      for queued_proposal in &next_queue {
+        if let Proposal::Add(add_proposal) = queued_proposal.proposal() {
+          let user_id = added_user_id(add_proposal)?;
+          if !ids.contains(&user_id) {
+            return Err(ProcessProposalsError::UnexpectedUser(user_id));
+          }
+        }
+      }
+    }
+
+    validate_projected_roster(group, next_queue.iter(), None)?;
+
+    let mut snapshot = self.storage_values().clone();
+    let result = self.apply_proposals(appended, &revoked);
+    if result.is_err() {
+      self.restore_group(&mut snapshot);
+    }
+    wipe_values(&mut snapshot);
+
+    result
+  }
+
+  /// Updates the queued proposals of the group and commits to them if there are any.
+  /// The group can be left partially updated on an error.
+  fn apply_proposals(
+    &mut self,
+    appended: Vec<QueuedProposal>,
+    revoked: &[ProposalRef],
+  ) -> Result<Option<CommitWelcome>, ProcessProposalsError> {
+    let Some(group) = &mut self.group else {
+      return Err(ProcessProposalsError::NoGroup);
+    };
+
+    for proposal in appended {
+      group
+        .store_pending_proposal(self.provider.storage(), proposal)
+        .map_err(ProcessProposalsError::StorePendingProposalFailed)?;
+    }
+    for proposal_ref in revoked {
+      group.remove_pending_proposal(self.provider.storage(), proposal_ref)?;
+    }
+
     // Revert to previous state if there arent any more pending proposals
-    let queued_proposal = group.pending_proposals().next();
-    if queued_proposal.is_none() {
+    if group.pending_proposals().next().is_none() {
       debug!("No proposals left to commit, reverting to previous state");
       group
         .clear_pending_commit(self.provider.storage())
@@ -590,14 +648,11 @@ impl DaveSession {
       return Ok(None);
     }
 
-    validate_projected_roster(group, group.pending_proposals(), None)?;
-
     if group.pending_commit().is_some() {
       warn!("A pending commit was already created! Removing...");
       group
         .clear_pending_commit(self.provider.storage())
         .map_err(ProcessProposalsError::RemovingPendingCommitFailed)?;
-      self.pending_commit_bytes = None;
     }
 
     let (commit, welcome, _group_info) = group
@@ -1239,6 +1294,26 @@ impl DaveSession {
   }
 }
 
+/// Clears stored values, wiping them from memory first.
+fn wipe_values(values: &mut HashMap<Vec<u8>, Vec<u8>>) {
+  for value in values.values_mut() {
+    value.zeroize();
+  }
+  values.clear();
+}
+
+/// Gets the ID of the user an add proposal is for
+fn added_user_id(add_proposal: &AddProposal) -> Result<u64, ProcessProposalsError> {
+  add_proposal
+    .key_package()
+    .leaf_node()
+    .credential()
+    .serialized_content()
+    .try_into()
+    .map(u64::from_be_bytes)
+    .map_err(ProcessProposalsError::CredentialContentConvertFailed)
+}
+
 /// Validates all credentials are basic and non-repeating
 /// See https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/src/mls/session.cpp#L486-L499
 fn validate_roster(roster: impl IntoIterator<Item = Credential>) -> Result<(), RosterError> {
@@ -1321,6 +1396,19 @@ fn validate_staged_commit(
     .any(|proposal| proposal.proposal_or_ref_type() != ProposalOrRefType::Reference)
   {
     return Err(ProcessCommitError::UnexpectedNonRefProposal);
+  }
+
+  // A commit can only reference proposals we have queued, but it could leave some of them out,
+  // such as the removal of a member.
+  if !covers_queued_proposals(group, staged_commit) {
+    return Err(ProcessCommitError::QueuedProposalsNotCovered);
+  }
+
+  // An update path replaces the leaf node of the committer, it must not change who they are.
+  if let Some(leaf_node) = staged_commit.update_path_leaf_node()
+    && group.member(committer) != Some(leaf_node.credential())
+  {
+    return Err(ProcessCommitError::CommitterCredentialChanged);
   }
 
   let update_path = staged_commit

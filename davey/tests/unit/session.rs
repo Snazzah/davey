@@ -22,6 +22,8 @@ const USER_A: u64 = 1234123412341234;
 const USER_B: u64 = 5678567856785678;
 const USER_C: u64 = 9012901290129012;
 const USER_D: u64 = 3456345634563456;
+const USER_E: u64 = 7890789078907890;
+const USER_F: u64 = 2345234523452345;
 
 /// Plays the role of the voice gateway's external sender.
 ///
@@ -806,4 +808,517 @@ fn own_commit_with_revoked_proposal_must_match_prepared_commit() {
     Err(ProcessCommitError::OwnCommitMismatch)
   ));
   assert!(a.process_commit(&second_commit, None).unwrap());
+}
+
+/// Processes an add proposal for `joiner` in an established group of `a` and `b`
+fn add_member(
+  external_sender: &TestExternalSender,
+  a: &mut DaveSession,
+  b: &mut DaveSession,
+  joiner: &mut DaveSession,
+) {
+  let recognized_user_ids = [a.user_id(), b.user_id(), joiner.user_id()];
+  let epoch = a.epoch().unwrap().as_u64();
+  let proposal = external_sender.propose_add(epoch, &joiner.create_key_package().unwrap());
+  let commit = prepare_commit(a, &proposal, &recognized_user_ids);
+  prepare_commit(b, &proposal, &recognized_user_ids);
+  assert!(a.process_commit(&commit, None).unwrap());
+  assert!(b.process_commit(&commit, None).unwrap());
+}
+
+/// libdave: "Commit does not cover queued proposals"
+#[test]
+fn commit_must_cover_queued_proposals() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  let mut d = init_and_set_external_sender(USER_D, &external_sender, TEST_GROUP_ID);
+  let everyone = [USER_A, USER_B, USER_C, USER_D];
+
+  establish_group(&external_sender, &mut a, &mut b);
+  add_member(&external_sender, &mut a, &mut b, &mut c);
+
+  let propose_remove_c = external_sender.propose_remove(2, LeafNodeIndex::new(2));
+  let propose_add_d = external_sender.propose_add(2, &d.create_key_package().unwrap());
+
+  prepare_commit(&mut b, &propose_remove_c, &everyone);
+  prepare_commit(&mut b, &propose_add_d, &everyone);
+
+  // a leaves out the removal of c
+  let partial_commit = prepare_commit(&mut a, &propose_add_d, &everyone);
+  assert!(matches!(
+    b.process_commit(&partial_commit, None),
+    Err(ProcessCommitError::QueuedProposalsNotCovered)
+  ));
+  assert_eq!(b.epoch().unwrap().as_u64(), 2);
+
+  // the rejected commit leaves the group usable for one that covers everything
+  let full_commit = prepare_commit(&mut a, &propose_remove_c, &everyone);
+  assert!(b.process_commit(&full_commit, None).unwrap());
+  let user_ids: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids, HashSet::from([USER_A, USER_B, USER_D]));
+}
+
+/// Has a member that isn't using davey commit a queued proposal with `committed_user_id` as the
+/// identity in its new leaf node, returning the result of another member processing the commit.
+fn process_commit_with_identity(
+  committed_user_id: u64,
+) -> (Result<bool, ProcessCommitError>, HashSet<u64>) {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+
+  let provider = OpenMlsRustCrypto::default();
+  let ciphersuite = a.ciphersuite();
+  let signer = SignatureKeyPair::new(ciphersuite.signature_algorithm()).unwrap();
+  let credential_for = |user_id: u64| CredentialWithKey {
+    credential: BasicCredential::new(user_id.to_be_bytes().to_vec()).into(),
+    signature_key: signer.public().into(),
+  };
+
+  // user b joins the group of a
+  let key_package = KeyPackage::builder()
+    .build(ciphersuite, &provider, &signer, credential_for(USER_B))
+    .unwrap()
+    .key_package()
+    .tls_serialize_detached()
+    .unwrap();
+  let commit_welcome = a
+    .process_proposals(
+      ProposalsOperationType::APPEND,
+      &external_sender.propose_add(0, &key_package),
+      Some(&[USER_A, USER_B]),
+    )
+    .unwrap()
+    .expect("a commit should be produced");
+  assert!(a.process_commit(&commit_welcome.commit, None).unwrap());
+  let mut b = StagedWelcome::new_from_welcome(
+    &provider,
+    &MlsGroupJoinConfig::builder()
+      .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
+      .build(),
+    Welcome::tls_deserialize_exact_bytes(&commit_welcome.welcome.unwrap()).unwrap(),
+    None,
+  )
+  .unwrap()
+  .into_group(&provider)
+  .unwrap();
+
+  // both queue the same proposal
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+  let proposal: Vec<u8> = VLBytes::tls_deserialize_exact_bytes(&propose_add_c)
+    .unwrap()
+    .into();
+  let message = MlsMessageIn::tls_deserialize_exact_bytes(&proposal)
+    .unwrap()
+    .try_into_protocol_message()
+    .unwrap();
+  let ProcessedMessageContent::ProposalMessage(proposal) = b
+    .process_message(&provider, message)
+    .unwrap()
+    .into_content()
+  else {
+    panic!("message should be a proposal")
+  };
+  b.store_pending_proposal(provider.storage(), *proposal)
+    .unwrap();
+
+  let commit = b
+    .commit_builder()
+    .force_self_update(true)
+    .leaf_node_parameters(
+      LeafNodeParameters::builder()
+        .with_credential_with_key(credential_for(committed_user_id))
+        .build(),
+    )
+    .load_psks(provider.storage())
+    .unwrap()
+    .build(provider.rand(), provider.crypto(), &signer, |_| true)
+    .unwrap()
+    .stage_commit(&provider)
+    .unwrap()
+    .into_commit()
+    .tls_serialize_detached()
+    .unwrap();
+
+  let result = a.process_commit(&commit, None);
+  (result, a.get_user_ids().unwrap().into_iter().collect())
+}
+
+/// libdave: "Commit changes committer credential"
+#[test]
+fn commit_must_not_change_committer_credential() {
+  let (result, user_ids) = process_commit_with_identity(USER_D);
+  assert!(matches!(
+    result,
+    Err(ProcessCommitError::CommitterCredentialChanged)
+  ));
+  assert_eq!(user_ids, HashSet::from([USER_A, USER_B]));
+}
+
+#[test]
+fn commit_with_update_path_keeps_committer_credential() {
+  let (result, user_ids) = process_commit_with_identity(USER_B);
+  assert!(result.unwrap());
+  assert_eq!(user_ids, HashSet::from([USER_A, USER_B, USER_C]));
+}
+
+/// Returns the messages of a proposals payload
+fn parse_proposals(proposals: &[u8]) -> Vec<u8> {
+  VLBytes::tls_deserialize_exact_bytes(proposals)
+    .unwrap()
+    .into()
+}
+
+/// Joins the messages of several append payloads into a single payload.
+///
+/// libdave: `CombineProposals` in
+/// [`cpp/test/mls_session_tests.cpp`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L154)
+fn combine_proposals(batches: &[&[u8]]) -> Vec<u8> {
+  let messages: Vec<u8> = batches
+    .iter()
+    .flat_map(|batch| parse_proposals(batch))
+    .collect();
+  VLBytes::new(messages).tls_serialize_detached().unwrap()
+}
+
+/// Returns a revoke payload for the proposals in an append payload.
+///
+/// libdave: `ExternalSender::Revoke` in
+/// [`cpp/test/external_sender.cpp`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/external_sender.cpp#L72)
+fn revoke_payload(proposals: &[u8]) -> Vec<u8> {
+  let provider = OpenMlsRustCrypto::default();
+  let messages = parse_proposals(proposals);
+  let mut remaining: &[u8] = &messages;
+  let mut refs = Vec::new();
+  while !remaining.is_empty() {
+    let (_, leftover) = MlsMessageIn::tls_deserialize_bytes(remaining).unwrap();
+    let message = &remaining[..remaining.len() - leftover.len()];
+    remaining = leftover;
+
+    // MLSMessage: version (2), wire format (2), PublicMessage
+    // The authenticated content of an external sender's message is the wire format followed by
+    // the public message, as it has no membership tag.
+    let proposal_ref = hash_ref::make_proposal_ref(
+      &message[2..],
+      Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256,
+      provider.crypto(),
+    )
+    .unwrap();
+    refs.extend(proposal_ref.tls_serialize_detached().unwrap());
+  }
+  VLBytes::new(refs).tls_serialize_detached().unwrap()
+}
+
+fn append(
+  session: &mut DaveSession,
+  proposals: &[u8],
+  recognized_user_ids: &[u64],
+) -> Result<Option<CommitWelcome>, ProcessProposalsError> {
+  session.process_proposals(
+    ProposalsOperationType::APPEND,
+    proposals,
+    Some(recognized_user_ids),
+  )
+}
+
+fn revoke(
+  session: &mut DaveSession,
+  proposals: &[u8],
+) -> Result<Option<CommitWelcome>, ProcessProposalsError> {
+  session.process_proposals(
+    ProposalsOperationType::REVOKE,
+    &revoke_payload(proposals),
+    None,
+  )
+}
+
+fn propose_add_for(
+  external_sender: &TestExternalSender,
+  epoch: u64,
+  joiner_user_id: u64,
+) -> Vec<u8> {
+  let mut joiner = init_and_set_external_sender(joiner_user_id, external_sender, TEST_GROUP_ID);
+  external_sender.propose_add(epoch, &joiner.create_key_package().unwrap())
+}
+
+/// Creates user a in an established group with user b
+fn established_session(external_sender: &TestExternalSender) -> DaveSession {
+  let mut a = init_and_set_external_sender(USER_A, external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, external_sender, TEST_GROUP_ID);
+  establish_group(external_sender, &mut a, &mut b);
+  a
+}
+
+/// Processes a commit, expecting the group to have exactly these users afterwards
+fn expect_commit(session: &mut DaveSession, commit: &[u8], expected_user_ids: &[u64]) {
+  assert!(session.process_commit(commit, None).unwrap());
+  let user_ids: HashSet<u64> = session.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids, expected_user_ids.iter().copied().collect());
+}
+
+const EVERYONE: &[u64] = &[USER_A, USER_B, USER_C, USER_D, USER_E, USER_F];
+
+/// libdave: [`MlsSessionTests.SessionRequeuedProposalIsRemovedBySingleRevoke`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L716)
+#[test]
+fn requeued_proposal_is_removed_by_single_revoke() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+
+  let propose_add_c = propose_add_for(&external_sender, 0, USER_C);
+  prepare_commit(
+    &mut a,
+    &propose_add_for(&external_sender, 0, USER_B),
+    EVERYONE,
+  );
+  prepare_commit(&mut a, &propose_add_c, EVERYONE);
+  assert!(matches!(
+    append(&mut a, &propose_add_c, EVERYONE),
+    Err(ProcessProposalsError::DuplicateProposal)
+  ));
+
+  let commit = revoke(&mut a, &propose_add_c).unwrap().unwrap().commit;
+  expect_commit(&mut a, &commit, &[USER_A, USER_B]);
+}
+
+/// libdave: [`MlsSessionTests.SessionDuplicateAddIsRefused`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L863)
+#[test]
+fn duplicate_proposal_is_refused() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+  let propose_add_d = propose_add_for(&external_sender, 1, USER_D);
+  let propose_add_e = propose_add_for(&external_sender, 1, USER_E);
+  prepare_commit(&mut a, &propose_add_c, EVERYONE);
+
+  for batch in [
+    propose_add_c.clone(),
+    combine_proposals(&[&propose_add_d, &propose_add_c]),
+    combine_proposals(&[&propose_add_d, &propose_add_e, &propose_add_d]),
+  ] {
+    assert!(matches!(
+      append(&mut a, &batch, EVERYONE),
+      Err(ProcessProposalsError::DuplicateProposal)
+    ));
+    assert_eq!(a.group().unwrap().pending_proposals().count(), 1);
+  }
+
+  let commit = prepare_commit(&mut a, &combine_proposals(&[]), EVERYONE);
+  expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_C]);
+}
+
+/// Unlike adds, repeated removals of a member don't make the roster invalid
+#[test]
+fn duplicate_remove_is_refused() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_remove_b = external_sender.propose_remove(1, LeafNodeIndex::new(1));
+  let commit = prepare_commit(&mut a, &propose_remove_b, EVERYONE);
+  assert!(matches!(
+    append(&mut a, &propose_remove_b, EVERYONE),
+    Err(ProcessProposalsError::DuplicateProposal)
+  ));
+
+  // the commit from before the duplicate can still be used
+  expect_commit(&mut a, &commit, &[USER_A]);
+}
+
+/// libdave: [`MlsSessionTests.SessionFailedProposalBatchIsNotQueued`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L744)
+#[test]
+fn failed_proposal_batch_is_not_queued() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let recognized = [USER_A, USER_B, USER_D];
+
+  // the add of c fails after the add of b has been handled
+  let batch = combine_proposals(&[
+    &propose_add_for(&external_sender, 0, USER_B),
+    &propose_add_for(&external_sender, 0, USER_C),
+  ]);
+  assert!(matches!(
+    append(&mut a, &batch, &recognized),
+    Err(ProcessProposalsError::UnexpectedUser(USER_C))
+  ));
+
+  let propose_add_d = propose_add_for(&external_sender, 0, USER_D);
+  let commit = prepare_commit(&mut a, &propose_add_d, &recognized);
+  expect_commit(&mut a, &commit, &[USER_A, USER_D]);
+}
+
+/// libdave: [`MlsSessionTests.SessionFailedAppendLeavesProposalStateUntouched`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L774)
+#[test]
+fn failed_append_leaves_proposal_state_untouched() {
+  for select_earlier_commit in [true, false] {
+    let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+    let mut a = established_session(&external_sender);
+    let recognized = [USER_A, USER_B, USER_C, USER_D, USER_E];
+
+    let propose_add_d = propose_add_for(&external_sender, 1, USER_D);
+    let earlier_commit = prepare_commit(&mut a, &propose_add_d, &recognized);
+
+    let batch = combine_proposals(&[
+      &propose_add_for(&external_sender, 1, USER_E),
+      &propose_add_for(&external_sender, 1, USER_F),
+    ]);
+    assert!(matches!(
+      append(&mut a, &batch, &recognized),
+      Err(ProcessProposalsError::UnexpectedUser(USER_F))
+    ));
+
+    if select_earlier_commit {
+      expect_commit(&mut a, &earlier_commit, &[USER_A, USER_B, USER_D]);
+    } else {
+      let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+      let commit = prepare_commit(&mut a, &propose_add_c, &recognized);
+      expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_C, USER_D]);
+    }
+  }
+}
+
+/// A failure to commit happens after the proposals were stored, so the group has to be restored
+#[test]
+fn failed_commit_leaves_proposal_state_untouched() {
+  for select_earlier_commit in [true, false] {
+    let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+    let mut a = established_session(&external_sender);
+
+    // removing a member gives the commit an update path
+    let propose_remove_b = external_sender.propose_remove(1, LeafNodeIndex::new(1));
+    let earlier_commit = prepare_commit(&mut a, &propose_remove_b, EVERYONE);
+    let status = a.status();
+
+    // a can't commit to its own removal
+    let batch = combine_proposals(&[
+      &propose_add_for(&external_sender, 1, USER_C),
+      &external_sender.propose_remove(1, a.own_leaf_index().unwrap()),
+    ]);
+    assert!(matches!(
+      append(&mut a, &batch, EVERYONE),
+      Err(ProcessProposalsError::CommitToPendingProposalsFailed(_))
+    ));
+    assert_eq!(a.group().unwrap().pending_proposals().count(), 1);
+    assert_eq!(a.status(), status);
+
+    if select_earlier_commit {
+      expect_commit(&mut a, &earlier_commit, &[USER_A]);
+    } else {
+      let propose_add_d = propose_add_for(&external_sender, 1, USER_D);
+      let commit = prepare_commit(&mut a, &propose_add_d, EVERYONE);
+      expect_commit(&mut a, &commit, &[USER_A, USER_D]);
+    }
+  }
+}
+
+/// libdave: [`MlsSessionTests.SessionRevokeOfUnknownRefIsRefused`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L812)
+#[test]
+fn revoke_of_unknown_ref_is_refused() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_d = propose_add_for(&external_sender, 1, USER_D);
+  let propose_add_f = propose_add_for(&external_sender, 1, USER_F);
+  prepare_commit(&mut a, &propose_add_d, EVERYONE);
+
+  for revoked in [
+    combine_proposals(&[&propose_add_d, &propose_add_f]),
+    combine_proposals(&[&propose_add_d, &propose_add_d]),
+  ] {
+    assert!(matches!(
+      revoke(&mut a, &revoked),
+      Err(ProcessProposalsError::RemovingPendingProposalFailed(
+        RemoveProposalError::ProposalNotFound
+      ))
+    ));
+  }
+
+  let commit = prepare_commit(&mut a, &combine_proposals(&[]), EVERYONE);
+  expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_D]);
+}
+
+/// libdave: [`MlsSessionTests.SessionEmptyQueueDoesNotCommit`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L841)
+#[test]
+fn empty_queue_does_not_commit() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+  let revoked_commit = prepare_commit(&mut a, &propose_add_c, EVERYONE);
+
+  assert!(revoke(&mut a, &propose_add_c).unwrap().is_none());
+  assert!(
+    append(&mut a, &combine_proposals(&[]), EVERYONE)
+      .unwrap()
+      .is_none()
+  );
+  assert!(matches!(
+    a.process_commit(&revoked_commit, None),
+    Err(ProcessCommitError::NoQueuedProposals)
+  ));
+
+  let commit = prepare_commit(&mut a, &propose_add_c, EVERYONE);
+  expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_C]);
+}
+
+/// libdave: [`MlsSessionTests.SessionAppendWithStaleQueuedAddIsRefused`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L896)
+#[test]
+fn append_with_stale_queued_add_is_refused() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+  let without_c = [USER_A, USER_B, USER_D];
+
+  let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+  prepare_commit(&mut a, &propose_add_c, EVERYONE);
+
+  // c is no longer recognized
+  let propose_add_d = propose_add_for(&external_sender, 1, USER_D);
+  assert!(matches!(
+    append(&mut a, &propose_add_d, &without_c),
+    Err(ProcessProposalsError::UnexpectedUser(USER_C))
+  ));
+
+  assert!(revoke(&mut a, &propose_add_c).unwrap().is_none());
+  let commit = prepare_commit(&mut a, &propose_add_d, &without_c);
+  expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_D]);
+}
+
+/// libdave: [`MlsSessionTests.SessionEmptyAppendRecommitsQueuedProposals`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L925)
+#[test]
+fn empty_append_recommits_queued_proposals() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let batch = combine_proposals(&[
+    &propose_add_for(&external_sender, 1, USER_C),
+    &propose_add_for(&external_sender, 1, USER_D),
+  ]);
+  prepare_commit(&mut a, &batch, EVERYONE);
+
+  let recommit = prepare_commit(&mut a, &combine_proposals(&[]), EVERYONE);
+  expect_commit(&mut a, &recommit, &[USER_A, USER_B, USER_C, USER_D]);
+}
+
+/// libdave: [`MlsSessionTests.SessionEmptyAppendWithStaleQueuedAddKeepsQueue`](https://github.com/discord/libdave/blob/b5463c4/cpp/test/mls_session_tests.cpp#L972)
+#[test]
+fn empty_append_with_stale_queued_add_keeps_queue() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = established_session(&external_sender);
+
+  let propose_add_c = propose_add_for(&external_sender, 1, USER_C);
+  let batch = combine_proposals(&[
+    &propose_add_c,
+    &propose_add_for(&external_sender, 1, USER_D),
+  ]);
+  prepare_commit(&mut a, &batch, EVERYONE);
+
+  assert!(matches!(
+    append(&mut a, &combine_proposals(&[]), &[USER_A, USER_B, USER_D]),
+    Err(ProcessProposalsError::UnexpectedUser(USER_C))
+  ));
+
+  let commit = revoke(&mut a, &propose_add_c).unwrap().unwrap().commit;
+  expect_commit(&mut a, &commit, &[USER_A, USER_B, USER_D]);
 }

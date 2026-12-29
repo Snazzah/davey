@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 - `DAVESession#setExternalSender` now keeps the pending group, with its queued proposals and pending commit, when given the external sender it already has. Invalid data no longer discards the pending group either. (parity with [libdave](https://github.com/discord/libdave/commit/95549c90bb8db7668e45494382d919165b0b0e5c)) ([#36](https://github.com/Snazzah/davey/pull/36))
 - Own commits created earlier in an epoch are now accepted as long as they cover exactly the queued proposals, instead of only the latest one. Up to 16 are kept per epoch. (parity with [libdave](https://github.com/discord/libdave/commit/785b86ba92498b719f8cdb320b1653cf53657794)) ([#36](https://github.com/Snazzah/davey/pull/36))
 - Encrypting an empty or truncated VP8 frame, or an H.265 frame with a truncated NAL unit header, no longer aborts the process. These frames are now fully encrypted. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-jmjf-m293-6gpg)
+- Commits that leave out queued proposals are now rejected. Previously a commit could omit the removal of a member, keeping them in the group. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-38xc-325j-wg73)
+- Commits that change the credential of the committer are now rejected. Previously a member could take on the identity of another user. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-38xc-325j-wg73)
+- Proposals that are already queued are now refused. Previously a duplicate stayed queued after the proposal was revoked. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-38xc-325j-wg73)
+- `processProposals` now applies a message completely or not at all. An error leaves the queued proposals and pending commit untouched. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-38xc-325j-wg73)
+- `processProposals` now also checks already queued proposals against the expected user IDs, if they are passed. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-38xc-325j-wg73)
 
 ## 0.2.2 - 2026-12-28
 
