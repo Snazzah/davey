@@ -1,6 +1,6 @@
 {
   "name": "@snazzah/davey",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "DAVE protocol implementation",
   "main": "index.js",
   "types": "index.d.ts",

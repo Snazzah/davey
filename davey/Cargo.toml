@@ -1,12 +1,13 @@
 [package]
 name = "davey"
-version = "0.2.1"
+version = "0.3.0"
 description = "A Rust implementation of Discord Audio & Video End-to-End Encryption (DAVE) Protocol"
 license = "MIT"
 repository = "https://github.com/Snazzah/davey"
 authors = ["Snazzah <me@snazzah.com>"]
 keywords = ["MLS", "Encryption", "E2EE", "Discord", "DAVE"]
 edition = "2024"
+rust-version = "1.94"
 
 [dependencies]
 openmls = { features = ["js"], version = "0.10.0" }

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.3.0 - 2026-12-28
+
+### Breaking:
+
+- Updated `openmls` to 0.10, `openmls_traits`, `openmls_basic_credential` and `openmls_rust_crypto` to 0.7. OpenMLS types are part of the public API, such as the ones returned from `DaveSession::group`, `DaveSession::epoch`, `DaveSession::own_leaf_index`, `DaveSession::ciphersuite` and `DaveSession::get_epoch_authenticator`, and the ones contained in errors. If you also depend on OpenMLS directly, update it to the same version. ([#35](https://github.com/Snazzah/davey/pull/35))
+- The minimum supported Rust version is now 1.94, as required by OpenMLS.
+
+### Fixed:
+
+- Updated OpenMLS to fix vulnerabilities where a malformed MLS message could crash the process or block the thread for several seconds: https://github.com/openmls/openmls/security/advisories/GHSA-gc79-23g3-8g52, https://github.com/openmls/openmls/security/advisories/GHSA-rrmv-c79f-cf5r & https://github.com/openmls/openmls/security/advisories/GHSA-w62v-gv48-63rh ([#35](https://github.com/Snazzah/davey/pull/35))
+- Updated cryptography dependencies, which fixes possible timing side channels in P-256 operations. (ref: https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+
 ## 0.2.1 - 2026-12-11
 
 ### Added:
