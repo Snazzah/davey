@@ -14,12 +14,12 @@ use crate::{
   },
 };
 
-const TEST_PROTOCOL_VERSION: NonZeroU16 = NonZeroU16::new(1).unwrap();
-const TEST_GROUP_ID: u64 = 1234567890;
+pub(super) const TEST_PROTOCOL_VERSION: NonZeroU16 = NonZeroU16::new(1).unwrap();
+pub(super) const TEST_GROUP_ID: u64 = 1234567890;
 const OTHER_GROUP_ID: u64 = 9876543210;
 
-const USER_A: u64 = 1234123412341234;
-const USER_B: u64 = 5678567856785678;
+pub(super) const USER_A: u64 = 1234123412341234;
+pub(super) const USER_B: u64 = 5678567856785678;
 const USER_C: u64 = 9012901290129012;
 const USER_D: u64 = 3456345634563456;
 const USER_E: u64 = 7890789078907890;
@@ -29,7 +29,7 @@ const USER_F: u64 = 2345234523452345;
 ///
 /// libdave: `ExternalSender` in
 /// [`cpp/test/external_sender.cpp`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/external_sender.cpp)
-struct TestExternalSender {
+pub(super) struct TestExternalSender {
   provider: OpenMlsRustCrypto,
   group_id: GroupId,
   signer: SignatureKeyPair,
@@ -37,7 +37,7 @@ struct TestExternalSender {
 }
 
 impl TestExternalSender {
-  fn new(group_id: u64) -> Self {
+  pub(super) fn new(group_id: u64) -> Self {
     let ciphersuite = Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256;
     let signer = SignatureKeyPair::new(ciphersuite.signature_algorithm()).unwrap();
     let external_sender = ExternalSender::new(
@@ -53,13 +53,13 @@ impl TestExternalSender {
     }
   }
 
-  fn marshalled_external_sender(&self) -> Vec<u8> {
+  pub(super) fn marshalled_external_sender(&self) -> Vec<u8> {
     self.external_sender.tls_serialize_detached().unwrap()
   }
 
   /// Returns the payload of an append [dave_mls_proposals (27)](https://daveprotocol.com/#dave_mls_proposals-27)
   /// message proposing to add the owner of `key_package`.
-  fn propose_add(&self, epoch: u64, key_package: &[u8]) -> Vec<u8> {
+  pub(super) fn propose_add(&self, epoch: u64, key_package: &[u8]) -> Vec<u8> {
     let key_package = KeyPackageIn::tls_deserialize_exact_bytes(key_package)
       .unwrap()
       .validate(self.provider.crypto(), ProtocolVersion::Mls10)

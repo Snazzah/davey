@@ -8,6 +8,8 @@
 mod common;
 
 mod aead_cipher;
+mod byte_order;
+mod capi;
 mod codec_utils;
 mod corpus_regression;
 mod cryptor;
@@ -15,4 +17,5 @@ mod cryptor_manager;
 mod displayable_code;
 mod fingerprint;
 mod hash_ratchet;
+mod key_pair;
 mod session;
