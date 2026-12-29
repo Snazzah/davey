@@ -293,7 +293,6 @@ fn expect_passes_through_frame(
 
 /// libdave: [`CodecUtilsTests.H264RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L462)
 #[test]
-#[ignore = "libdave parity: H26X frames that are not Annex B are not refused"]
 fn h264_rejects_short_and_malformed_frames() {
   expect_rejects_frames(
     process_frame_h264,
@@ -364,7 +363,6 @@ fn h264_keeps_trailing_one_byte_nal_unit() {
 ///
 /// libdave: [`CodecUtilsTests.H265RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L511)
 #[test]
-#[ignore = "libdave parity: H26X frames that are not Annex B are not refused"]
 fn h265_rejects_short_and_malformed_frames() {
   expect_rejects_frames(
     process_frame_h265,
@@ -471,7 +469,6 @@ fn h265_passes_through_encoder_frame_layouts() {
 /// matters most, as the second length (268) reads as a start code followed by a filler data NAL
 /// unit, which is copied unencrypted.
 #[test]
-#[ignore = "libdave parity: H26X frames that are not Annex B are not refused"]
 fn length_prefixed_frame_falls_back_to_full_encryption() {
   let mut frame = from_hex("00000002 09f0 0000010c 65b8");
   frame.resize(frame.len() + 0x10a, 0xab);
