@@ -336,6 +336,218 @@ fn own_latest_prepared_commit_uses_cached_state() {
   );
 }
 
+/// libdave: [`MlsSessionTests.SessionOwnEarlierPreparedCommitUsesItsCachedState`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L348)
+#[test]
+fn own_earlier_prepared_commit_uses_its_cached_state() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  let mut d = init_and_set_external_sender(USER_D, &external_sender, TEST_GROUP_ID);
+
+  establish_group(&external_sender, &mut a, &mut b);
+
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  let first_commit = prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+
+  let propose_add_d = external_sender.propose_add(1, &d.create_key_package().unwrap());
+  let second_commit = prepare_commit(&mut a, &propose_add_d, &[USER_A, USER_B, USER_C, USER_D]);
+  assert_ne!(first_commit, second_commit);
+
+  // d leaves before being added, so the first commit again covers exactly what is queued
+  let revoke_add_d = revoke_last_queued_proposal(&a);
+  a.process_proposals(ProposalsOperationType::REVOKE, &revoke_add_d, None)
+    .unwrap()
+    .expect("a commit should be produced");
+
+  prepare_commit(&mut b, &propose_add_c, &[USER_A, USER_B, USER_C]);
+  assert!(b.process_commit(&first_commit).unwrap());
+  let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C]));
+
+  // the voice gateway selected a's first commit even though a has since prepared two more
+  assert!(a.process_commit(&first_commit).unwrap());
+  let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_a, user_ids_b);
+
+  let authenticator_a = a.get_epoch_authenticator().unwrap().as_slice();
+  assert!(!authenticator_a.is_empty());
+  assert_eq!(
+    authenticator_a,
+    b.get_epoch_authenticator().unwrap().as_slice()
+  );
+
+  // retained commits do not outlive the epoch they were prepared for
+  assert!(a.process_commit(&second_commit).is_err());
+}
+
+/// Like [`own_earlier_prepared_commit_uses_its_cached_state`], but with commits that carry an
+/// update path. openmls signs deterministically, so two commits of the same add proposals are
+/// identical and the test above cannot tell an earlier commit from the latest one.
+#[test]
+#[ignore = "libdave parity: only the latest outbound commit is retained"]
+fn own_earlier_prepared_commit_with_update_path_uses_its_cached_state() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let (mut a, mut b) = established_group_of_three(&external_sender);
+
+  // removing a member gives the commit an update path, which is different each time
+  let propose_remove_c = external_sender.propose_remove(2, LeafNodeIndex::new(2));
+  let first_commit = prepare_commit(&mut a, &propose_remove_c, &[USER_A, USER_B, USER_C]);
+  let second_commit = prepare_commit(&mut a, &empty_append(), &[USER_A, USER_B, USER_C]);
+  assert_ne!(first_commit, second_commit);
+
+  prepare_commit(&mut b, &propose_remove_c, &[USER_A, USER_B, USER_C]);
+  assert!(b.process_commit(&first_commit).unwrap());
+
+  // the voice gateway selected a's first commit even though a has since prepared another
+  assert!(a.process_commit(&first_commit).unwrap());
+  let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_a, HashSet::from([USER_A, USER_B]));
+  assert_eq!(
+    a.get_epoch_authenticator().unwrap().as_slice(),
+    b.get_epoch_authenticator().unwrap().as_slice()
+  );
+}
+
+/// libdave: [`MlsSessionTests.SessionOwnCommitReferencingRevokedProposalIsRejected`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L399)
+#[test]
+fn own_commit_referencing_revoked_proposal_is_rejected() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  let mut d = init_and_set_external_sender(USER_D, &external_sender, TEST_GROUP_ID);
+
+  establish_group(&external_sender, &mut a, &mut b);
+
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  let first_commit = prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+
+  let propose_add_d = external_sender.propose_add(1, &d.create_key_package().unwrap());
+  let second_commit = prepare_commit(&mut a, &propose_add_d, &[USER_A, USER_B, USER_C, USER_D]);
+
+  let revoke_add_d = revoke_last_queued_proposal(&a);
+  a.process_proposals(ProposalsOperationType::REVOKE, &revoke_add_d, None)
+    .unwrap()
+    .expect("a commit should be produced");
+
+  prepare_commit(&mut b, &propose_add_c, &[USER_A, USER_B, USER_C]);
+  prepare_commit(&mut b, &propose_add_d, &[USER_A, USER_B, USER_C, USER_D]);
+  b.process_proposals(ProposalsOperationType::REVOKE, &revoke_add_d, None)
+    .unwrap()
+    .expect("a commit should be produced");
+
+  // the second commit still references the add of d, which has since been revoked, so a must
+  // reject it just as any other member does
+  // libdave: "Commit does not cover queued proposals"
+  assert!(matches!(
+    a.process_commit(&second_commit),
+    Err(ProcessCommitError::OwnCommitMismatch)
+  ));
+  assert!(b.process_commit(&second_commit).is_err());
+
+  // the first commit only references the add of c and remains valid after the revocation
+  assert!(b.process_commit(&first_commit).unwrap());
+  let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C]));
+
+  assert!(a.process_commit(&first_commit).unwrap());
+  let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_a, user_ids_b);
+
+  let authenticator_a = a.get_epoch_authenticator().unwrap().as_slice();
+  assert!(!authenticator_a.is_empty());
+  assert_eq!(
+    authenticator_a,
+    b.get_epoch_authenticator().unwrap().as_slice()
+  );
+}
+
+/// libdave: [`MlsSessionTests.SessionRetainsBoundedOutboundCommits`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L455)
+#[test]
+#[ignore = "libdave parity: only the latest outbound commit is retained"]
+fn retains_bounded_outbound_commits() {
+  // libdave: `Session::kMaxRetainedOutboundCommits`
+  const MAX_RETAINED_OUTBOUND_COMMITS: usize = 16;
+
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let (mut a, mut b) = established_group_of_three(&external_sender);
+
+  // libdave commits an add here, as mlspp signs with a random nonce. openmls signs
+  // deterministically, so only a commit with an update path is distinct each time
+  let propose_remove_c = external_sender.propose_remove(2, LeafNodeIndex::new(2));
+
+  // two more commits than the cap, all covering a's queue
+  let mut commits: Vec<Vec<u8>> = Vec::new();
+  while commits.len() < MAX_RETAINED_OUTBOUND_COMMITS + 2 {
+    let proposals = if commits.is_empty() {
+      propose_remove_c.clone()
+    } else {
+      // an empty append makes a prepare a distinct commit of the same queued proposal each time
+      empty_append()
+    };
+    let commit = prepare_commit(&mut a, &proposals, &[USER_A, USER_B, USER_C]);
+    assert!(!commits.contains(&commit));
+    commits.push(commit);
+  }
+
+  // the first two were evicted
+  // libdave: "Handle own commits with caching"
+  assert!(a.process_commit(&commits[1]).is_err());
+
+  prepare_commit(&mut b, &propose_remove_c, &[USER_A, USER_B, USER_C]);
+  assert!(b.process_commit(&commits[2]).unwrap());
+  let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B]));
+
+  assert!(a.process_commit(&commits[2]).unwrap());
+  let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
+  assert_eq!(user_ids_a, user_ids_b);
+
+  let authenticator_a = a.get_epoch_authenticator().unwrap().as_slice();
+  assert!(!authenticator_a.is_empty());
+  assert_eq!(
+    authenticator_a,
+    b.get_epoch_authenticator().unwrap().as_slice()
+  );
+}
+
+/// A group of a, b and c at epoch 2, returning the sessions of a and b.
+fn established_group_of_three(external_sender: &TestExternalSender) -> (DaveSession, DaveSession) {
+  let mut a = init_and_set_external_sender(USER_A, external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, external_sender, TEST_GROUP_ID);
+
+  establish_group(external_sender, &mut a, &mut b);
+
+  let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  prepare_commit(&mut b, &propose_add_c, &[USER_A, USER_B, USER_C]);
+  let add_commit = prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
+  assert!(a.process_commit(&add_commit).unwrap());
+  assert!(b.process_commit(&add_commit).unwrap());
+
+  (a, b)
+}
+
+/// An append of no proposals, which makes a session commit its queued proposals again.
+fn empty_append() -> Vec<u8> {
+  VLBytes::new(Vec::new()).tls_serialize_detached().unwrap()
+}
+
+/// A revoke of the proposal a session queued last.
+fn revoke_last_queued_proposal(session: &DaveSession) -> Vec<u8> {
+  let proposal_ref = session
+    .group()
+    .unwrap()
+    .pending_proposals()
+    .last()
+    .unwrap()
+    .proposal_reference_ref()
+    .tls_serialize_detached()
+    .unwrap();
+  VLBytes::new(proposal_ref).tls_serialize_detached().unwrap()
+}
+
 /// libdave: [`MlsSessionTests.SessionCommitWithoutQueuedProposalsFails`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/mls_session_tests.cpp#L183)
 #[test]
 fn commit_without_queued_proposals_fails() {
