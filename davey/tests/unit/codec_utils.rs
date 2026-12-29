@@ -3,7 +3,7 @@
 
 use crate::cryptor::{
   Codec,
-  codec_utils::{process_frame_h264, process_frame_h265},
+  codec_utils::{process_frame_h264, process_frame_h265, process_frame_vp8},
   frame_processors::{InboundFrameProcessor, OutboundFrameProcessor, Range},
 };
 
@@ -291,6 +291,27 @@ fn expect_passes_through_frame(
   assert_eq!(reconstructed, from_hex(expected_frame_hex), "frame: {hex}");
 }
 
+/// libdave: [`CodecUtilsTests.Vp8RejectsShortFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L445)
+#[test]
+fn vp8_rejects_short_frames() {
+  expect_rejects_frames(
+    process_frame_vp8,
+    &[
+      ("", "VP8 frame is empty"),
+      // key frames need a 10 byte payload header
+      ("00", "too small to contain its payload header"),
+      ("0000000000", "too small to contain its payload header"),
+    ],
+  );
+}
+
+/// libdave: [`CodecUtilsTests.Vp8ProcessesWellFormedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L456)
+#[test]
+fn vp8_processes_well_formed_frames() {
+  expect_processes_frame(process_frame_vp8, "50010203040506070809aabb", 10, "aabb");
+  expect_processes_frame(process_frame_vp8, "51aabbcc", 1, "aabbcc");
+}
+
 /// libdave: [`CodecUtilsTests.H264RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L462)
 #[test]
 fn h264_rejects_short_and_malformed_frames() {
@@ -359,8 +380,6 @@ fn h264_keeps_trailing_one_byte_nal_unit() {
   assert_eq!(frame_processor.encrypted_bytes, from_hex("fafa"));
 }
 
-/// A subset of libdave's frames.
-///
 /// libdave: [`CodecUtilsTests.H265RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L511)
 #[test]
 fn h265_rejects_short_and_malformed_frames() {
@@ -373,6 +392,9 @@ fn h265_rejects_short_and_malformed_frames() {
       // start code followed by one byte of the two byte NAL unit header
       ("0000000140", "NAL unit header is truncated"),
       ("000000010201abab00000102", "NAL unit header is truncated"),
+      // VCL NAL unit cut to one byte by the next start code
+      ("00000001020000014001abab", "NAL unit header is truncated"),
+      ("0000010200000140", "NAL unit header is truncated"),
       (
         "ab000000010201abab",
         "does not start with an Annex B start code",
@@ -381,6 +403,16 @@ fn h265_rejects_short_and_malformed_frames() {
       (
         "00000003460150000001050201abab",
         "does not start with an Annex B start code",
+      ),
+      // back to back start codes give a zero length NAL unit
+      (
+        "000000014601500000010000010201abab",
+        "NAL unit header is truncated",
+      ),
+      // non-VCL NAL unit cut to one byte by the next start code
+      (
+        "0000000140010c01000001400000010201abab",
+        "NAL unit header is truncated",
       ),
     ],
   );
@@ -462,6 +494,36 @@ fn h265_passes_through_encoder_frame_layouts() {
     "000000014603500000000102030abc",
     "0abc",
   );
+}
+
+/// libdave: [`CodecUtilsTests.MalformedFrameFallsBackToFullEncryption`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L602)
+#[test]
+fn malformed_frame_falls_back_to_full_encryption() {
+  for (codec, hex, reason) in [
+    (
+      Codec::VP8,
+      "00aabb",
+      "too small to contain its payload header",
+    ),
+    (Codec::H264, "000000016100", "PPS ID overflows NAL unit"),
+    (
+      Codec::H265,
+      "00000001020000014001abab",
+      "NAL unit header is truncated",
+    ),
+  ] {
+    let frame_processor = process(hex, codec);
+    assert_eq!(
+      ranges(&frame_processor),
+      [],
+      "{codec:?} frame {hex:?} ({reason})"
+    );
+    assert_eq!(
+      frame_processor.encrypted_bytes,
+      from_hex(hex),
+      "{codec:?} frame {hex:?} ({reason})"
+    );
+  }
 }
 
 /// A frame of length prefixed NAL units is not an Annex B frame. libdave covers this with the

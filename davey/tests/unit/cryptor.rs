@@ -132,8 +132,10 @@ fn duplicate_ratchet_install_rejects_replay() {
   // a same-domain re-install must not reset replay protection
   decryptor.transition_to_key_ratchet(static_key_ratchet(USER_ID));
 
-  // libdave: ResultCode::InvalidNonce
-  assert!(decrypt_frame(&mut decryptor, &encrypted_frame).is_err());
+  assert!(matches!(
+    decrypt_frame(&mut decryptor, &encrypted_frame),
+    Err(DecryptorDecryptError::InvalidNonce)
+  ));
 }
 
 /// libdave: [`CryptorTests.RepeatedRatchetInstallsSingleAcceptance`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/cryptor_tests.cpp#L205)
