@@ -1,0 +1,2 @@
+# fuzz seeds are raw frames, never convert their line endings
+*.bin binary
