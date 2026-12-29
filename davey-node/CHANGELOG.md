@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Added:
+
+- `DAVESession#processCommit` now has an optional `recognizedUserIds` argument that gets checked against the users the commit adds, as users can leave after their add proposal was queued. (parity with [libdave](https://github.com/discord/libdave/commit/6bc06a0a32badf6fe2114da081fc552621c24b34)) ([#36](https://github.com/Snazzah/davey/pull/36))
+
+### Fixed:
+
+- H.264 and H.265 frames that are not Annex B, such as frames of length prefixed NAL units, are now fully encrypted instead of being parsed as if they were, which left parts of them unencrypted. (parity with [libdave](https://github.com/discord/libdave/commit/49c359cb86b7a04c60946f6cdbf51e75ff5894a3)) ([#36](https://github.com/Snazzah/davey/pull/36))
+- A trailing H.264 NAL unit that is only its header byte is no longer dropped. (parity with [libdave](https://github.com/discord/libdave/commit/49c359cb86b7a04c60946f6cdbf51e75ff5894a3)) ([#36](https://github.com/Snazzah/davey/pull/36))
+- `DAVESession#setExternalSender` now keeps the pending group, with its queued proposals and pending commit, when given the external sender it already has. Invalid data no longer discards the pending group either. (parity with [libdave](https://github.com/discord/libdave/commit/95549c90bb8db7668e45494382d919165b0b0e5c)) ([#36](https://github.com/Snazzah/davey/pull/36))
+- Own commits created earlier in an epoch are now accepted as long as they cover exactly the queued proposals, instead of only the latest one. Up to 16 are kept per epoch. (parity with [libdave](https://github.com/discord/libdave/commit/785b86ba92498b719f8cdb320b1653cf53657794)) ([#36](https://github.com/Snazzah/davey/pull/36))
+
 ## 0.2.2 - 2026-12-28
 
 ### Changed:

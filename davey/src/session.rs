@@ -100,6 +100,15 @@ pub enum SessionStatus {
   ACTIVE = 3,
 }
 
+/// The number of commits a session keeps for an epoch, the same as libdave.
+const MAX_RETAINED_OUTBOUND_COMMITS: usize = 16;
+
+/// A commit this session created, with the group changes it stages.
+struct OutboundCommit {
+  bytes: Vec<u8>,
+  staged_commit: StagedCommit,
+}
+
 /// Contains the commit and optional welcome for [dave_mls_commit_welcome (28)](https://daveprotocol.com/#dave_mls_commit_welcome-28).
 pub struct CommitWelcome {
   pub commit: Vec<u8>,
@@ -118,6 +127,8 @@ pub struct DaveSession {
   join_key_package_ref: Option<KeyPackageRef>,
   group: Option<MlsGroup>,
   pending_commit_bytes: Option<Vec<u8>>,
+  /// The commits created in this epoch, as the voice gateway can select any of them.
+  outbound_commits: std::collections::VecDeque<OutboundCommit>,
   status: SessionStatus,
   is_ready: bool,
 
@@ -151,6 +162,7 @@ impl DaveSession {
       join_key_package_ref: None,
       group: None,
       pending_commit_bytes: None,
+      outbound_commits: Default::default(),
       status: SessionStatus::INACTIVE,
       is_ready: false,
       privacy_code: String::new(),
@@ -234,6 +246,7 @@ impl DaveSession {
 
     self.join_key_package_ref = None;
     self.pending_commit_bytes = None;
+    self.outbound_commits.clear();
     self.pending_transitions.clear();
     self.status = SessionStatus::INACTIVE;
 
@@ -330,6 +343,7 @@ impl DaveSession {
   }
 
   /// Set the external sender this session will recieve from.
+  /// Setting the external sender the session already has keeps its pending group.
   /// See [dave_mls_external_sender_package (25)](https://daveprotocol.com/#dave_mls_external_sender_package-25).
   pub fn set_external_sender(
     &mut self,
@@ -339,13 +353,21 @@ impl DaveSession {
       return Err(SetExternalSenderError::AlreadyInGroup);
     }
 
+    let external_sender = ExternalSender::tls_deserialize_exact_bytes(external_sender_data)?;
+
+    // The voice gateway can send the same external sender again, which must not discard the
+    // proposals and the commit of the pending group
+    if self.group.is_some() && self.external_sender.as_ref() == Some(&external_sender) {
+      debug!("External sender unchanged, keeping pending group.");
+      return Ok(());
+    }
+
     // Delete group to avoid clashing
     if let Some(mut group) = self.group.take() {
       group.delete(self.provider.storage())?;
     }
     self.pending_commit_bytes = None;
-
-    let external_sender = ExternalSender::tls_deserialize_exact_bytes(external_sender_data)?;
+    self.outbound_commits.clear();
 
     self.external_sender = Some(external_sender);
     debug!("External sender set.");
@@ -588,6 +610,7 @@ impl DaveSession {
       .tls_serialize_detached()
       .expect("failed to serialize commit");
     self.pending_commit_bytes = Some(commit.clone());
+    self.retain_outbound_commit(&commit);
 
     let welcome = welcome.map(|mls_message_out| {
       let MlsMessageBodyOut::Welcome(welcome) = mls_message_out.body() else {
@@ -687,17 +710,24 @@ impl DaveSession {
     self.group = Some(group);
     self.join_key_package_ref = None;
     self.pending_commit_bytes = None;
+    self.outbound_commits.clear();
     self.status = SessionStatus::ACTIVE;
 
     Ok(())
   }
 
   /// Process a commit from [dave_mls_announce_commit_transition (29)](https://daveprotocol.com/#dave_mls_announce_commit_transition-29).
+  /// If the user wants to validate that all users added by the commit are expected to be in the group, pass them in `recognized_user_ids`.
+  /// This is checked again here as users can leave after their add proposal was queued.
   /// Afterwards, prepare the transition with [Self::prepare_transition] to start using the new keys.
   /// Send a [dave_mls_invalid_commit_welcome (31)](https://daveprotocol.com/#dave_mls_invalid_commit_welcome-31) if the commit couldn't be processed.
   ///
   /// Returns `true` if the transition should be prepared, or `false` if the commit was ignored.
-  pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, ProcessCommitError> {
+  pub fn process_commit(
+    &mut self,
+    commit: &[u8],
+    recognized_user_ids: Option<&[u64]>,
+  ) -> Result<bool, ProcessCommitError> {
     let Some(group) = &mut self.group else {
       warn!("Ignoring commit without a group");
       return Ok(false);
@@ -722,7 +752,12 @@ impl DaveSession {
       .map_err(ProcessCommitError::MessageNotPrivateOrPublic)?;
 
     let is_own_commit = self.pending_commit_bytes.as_deref() == Some(commit);
-    if group.epoch().as_u64() == 0 && !is_own_commit {
+    // The voice gateway can select any commit we created in this epoch, not only the latest
+    let earlier_commit_index = self
+      .outbound_commits
+      .iter()
+      .position(|outbound_commit| !is_own_commit && outbound_commit.bytes == commit);
+    if group.epoch().as_u64() == 0 && !is_own_commit && earlier_commit_index.is_none() {
       return Err(ProcessCommitError::CommitBeforeWelcome);
     }
 
@@ -752,6 +787,28 @@ impl DaveSession {
       None => ProcessCommitError::NoPendingCommit,
     };
 
+    if let Some(index) = earlier_commit_index {
+      // Proposals can be queued and revoked after a commit is created, in which case the commit
+      // is as invalid for us as it is for the other members
+      let staged_commit = &self.outbound_commits[index].staged_commit;
+      if !covers_queued_proposals(group, staged_commit) {
+        return Err(ProcessCommitError::OwnCommitMismatch);
+      }
+      validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
+      validate_added_users(staged_commit, recognized_user_ids)?;
+
+      debug!("Found an earlier own commit, merging its staged commit instead.");
+      let Some(outbound_commit) = self.outbound_commits.remove(index) else {
+        return Err(ProcessCommitError::NoPendingCommit);
+      };
+      group.merge_staged_commit(&self.provider, outbound_commit.staged_commit)?;
+      self.pending_commit_bytes = None;
+      self.outbound_commits.clear();
+      self.status = SessionStatus::ACTIVE;
+
+      return Ok(true);
+    }
+
     match group.process_message(&self.provider, protocol_message) {
       Ok(message) => match message.into_content() {
         // This is our own commit, so merge our pending commit instead.
@@ -761,12 +818,14 @@ impl DaveSession {
             return Err(ProcessCommitError::NoPendingCommit);
           };
           validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
+          validate_added_users(staged_commit, recognized_user_ids)?;
           group.merge_pending_commit(&self.provider)?;
         }
         // openmls stages our own commits when they have no update path, even if they aren't pending.
         _ if is_own_leaf => return Err(own_commit_error()),
         ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
           validate_staged_commit(group, &staged_commit, committer)?;
+          validate_added_users(&staged_commit, recognized_user_ids)?;
           group.merge_staged_commit(&self.provider, *staged_commit)?;
         }
         _ => return Err(ProcessCommitError::ProcessedMessageNotStagedCommit),
@@ -775,6 +834,7 @@ impl DaveSession {
       Err(error) => return Err(ProcessCommitError::ProcessingMessageFailed(error)),
     }
     self.pending_commit_bytes = None;
+    self.outbound_commits.clear();
 
     debug!(
       "Commit processed successfully, our leaf index is {:?}, our epoch is {:?}",
@@ -842,6 +902,37 @@ impl DaveSession {
     }
 
     Ok(())
+  }
+
+  /// Keeps the pending commit of the group, so it can be merged even after it is replaced.
+  fn retain_outbound_commit(&mut self, commit: &[u8]) {
+    // openmls signs deterministically, so a commit of the same proposals without an update path
+    // is the same commit
+    if self
+      .outbound_commits
+      .iter()
+      .any(|outbound_commit| outbound_commit.bytes == commit)
+    {
+      return;
+    }
+
+    // The pending commit cannot be cloned, so read back the copy openmls stored
+    let group_state = self
+      .provider
+      .storage()
+      .group_state::<MlsGroupState, GroupId>(&self.group_id);
+    let Ok(Some(MlsGroupState::PendingCommit(pending_commit_state))) = group_state else {
+      warn!("Failed to read the pending commit, it can only be processed while it is the latest");
+      return;
+    };
+
+    if self.outbound_commits.len() >= MAX_RETAINED_OUTBOUND_COMMITS {
+      self.outbound_commits.pop_front();
+    }
+    self.outbound_commits.push_back(OutboundCommit {
+      bytes: commit.to_vec(),
+      staged_commit: (*pending_commit_state).into(),
+    });
   }
 
   /// Whether the session has a group past epoch 0, which is only for the pending group.
@@ -1205,6 +1296,21 @@ fn validate_projected_roster<'a>(
   validate_roster(roster.into_values().chain(added))
 }
 
+/// Whether a commit references exactly the proposals that are queued.
+fn covers_queued_proposals(group: &MlsGroup, staged_commit: &StagedCommit) -> bool {
+  let mut committed: Vec<&ProposalRef> = staged_commit
+    .queued_proposals()
+    .map(|proposal| proposal.proposal_reference_ref())
+    .collect();
+  let mut queued: Vec<&ProposalRef> = group
+    .pending_proposals()
+    .map(|proposal| proposal.proposal_reference_ref())
+    .collect();
+  committed.sort_unstable_by_key(|proposal_ref| proposal_ref.as_slice());
+  queued.sort_unstable_by_key(|proposal_ref| proposal_ref.as_slice());
+  committed == queued
+}
+
 fn validate_staged_commit(
   group: &MlsGroup,
   staged_commit: &StagedCommit,
@@ -1221,6 +1327,34 @@ fn validate_staged_commit(
     .update_path_leaf_node()
     .map(|leaf_node| (committer, leaf_node));
   validate_projected_roster(group, staged_commit.queued_proposals(), update_path)?;
+
+  Ok(())
+}
+
+/// Validates that a commit only adds users that are recognized.
+/// Members that are already in the group are not checked.
+fn validate_added_users(
+  staged_commit: &StagedCommit,
+  recognized_user_ids: Option<&[u64]>,
+) -> Result<(), ProcessCommitError> {
+  let Some(recognized_user_ids) = recognized_user_ids else {
+    return Ok(());
+  };
+
+  for add_proposal in staged_commit.add_proposals() {
+    let user_id = add_proposal
+      .add_proposal()
+      .key_package()
+      .leaf_node()
+      .credential()
+      .serialized_content()
+      .try_into()
+      .map(u64::from_be_bytes)
+      .map_err(RosterError::CredentialContentConvertFailed)?;
+    if !recognized_user_ids.contains(&user_id) {
+      return Err(ProcessCommitError::UnexpectedUser(user_id));
+    }
+  }
 
   Ok(())
 }

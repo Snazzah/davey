@@ -127,11 +127,12 @@ export declare class DAVESession {
   /**
    * Process a commit. Afterwards, prepare the transition with {@link prepareTransition} to start using the new keys.
    * @param commit The commit to process.
+   * @param recognizedUserIds The recognized set of user IDs gathered from the voice gateway. Recommended to set so that the users added by the commit are checked against.
    * @returns Whether the transition should be prepared.
    * @throws Will throw an error if the commit is invalid. Send an [opcode 31: dave_mls_invalid_commit_welcome](https://daveprotocol.com/#dave_mls_invalid_commit_welcome-31) if this occurs.
    * @see https://daveprotocol.com/#dave_mls_announce_commit_transition-29
    */
-  processCommit(commit: Buffer): boolean
+  processCommit(commit: Buffer, recognizedUserIds?: Array<string> | undefined | null): boolean
   /**
    * Prepare for a transition. This should be called after successfully processing a commit or welcome.
    * @param transitionId The transition ID.

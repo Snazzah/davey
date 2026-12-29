@@ -3,6 +3,7 @@
 
 use crate::cryptor::{
   Codec,
+  codec_utils::{process_frame_h264, process_frame_h265},
   frame_processors::{InboundFrameProcessor, OutboundFrameProcessor, Range},
 };
 
@@ -221,4 +222,261 @@ fn h265_multiple_three_byte_code_extensions() {
 fn h265_two_idr_slice() {
   let frame_processor = process("0000010201abab0000010201abab", Codec::H265);
   assert_eq!(ranges(&frame_processor), [(0, 6), (8, 6)]);
+}
+
+// The tests below are ported from libdave b5463c4, which hardened the H26X frame parser.
+// libdave asserts on malformed encoder output in debug builds and returns false in release builds.
+// Only the release behavior is ported: a malformed frame is refused and encrypted as a whole.
+
+type ProcessFrameFn = fn(&mut OutboundFrameProcessor, &[u8]) -> bool;
+
+/// libdave: `ExpectRejectsFrames` in
+/// [`cpp/test/codec_utils_tests.cpp`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L30-L44)
+fn expect_rejects_frames(process_frame: ProcessFrameFn, frames: &[(&str, &str)]) {
+  let accepted: Vec<String> = frames
+    .iter()
+    .filter(|(hex, _)| process_frame(&mut OutboundFrameProcessor::new(), &from_hex(hex)))
+    .map(|(hex, reason)| format!("frame {hex:?} ({reason})"))
+    .collect();
+  assert!(
+    accepted.is_empty(),
+    "malformed frames were not rejected:\n  {}",
+    accepted.join("\n  ")
+  );
+}
+
+/// libdave: `ExpectProcessesFrame` in
+/// [`cpp/test/codec_utils_tests.cpp`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L46-L60)
+fn expect_processes_frame(
+  process_frame: ProcessFrameFn,
+  hex: &str,
+  unencrypted_header_size: usize,
+  expected_encrypted_hex: &str,
+) {
+  let frame = from_hex(hex);
+  let mut frame_processor = OutboundFrameProcessor::new();
+  assert!(process_frame(&mut frame_processor, &frame));
+  assert_eq!(ranges(&frame_processor), [(0, unencrypted_header_size)]);
+  assert_eq!(
+    frame_processor.encrypted_bytes,
+    from_hex(expected_encrypted_hex)
+  );
+}
+
+/// `expected_frame_hex` is the frame rebuilt from its unencrypted and encrypted bytes, which has
+/// every start code rewritten as a 4 byte start code.
+///
+/// libdave: `ExpectPassesThroughFrame` in
+/// [`cpp/test/codec_utils_tests.cpp`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L62-L81)
+fn expect_passes_through_frame(
+  codec: Codec,
+  hex: &str,
+  expected_frame_hex: &str,
+  expected_encrypted_hex: &str,
+) {
+  let mut frame_processor = process(hex, codec);
+  assert_eq!(
+    frame_processor.encrypted_bytes,
+    from_hex(expected_encrypted_hex),
+    "frame: {hex}"
+  );
+
+  frame_processor.ciphertext_bytes = frame_processor.encrypted_bytes.clone();
+  let mut reconstructed =
+    vec![0u8; frame_processor.unencrypted_bytes.len() + frame_processor.encrypted_bytes.len()];
+  let size = frame_processor
+    .reconstruct_frame(&mut reconstructed)
+    .unwrap();
+  reconstructed.truncate(size);
+  assert_eq!(reconstructed, from_hex(expected_frame_hex), "frame: {hex}");
+}
+
+/// libdave: [`CodecUtilsTests.H264RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L462)
+#[test]
+fn h264_rejects_short_and_malformed_frames() {
+  expect_rejects_frames(
+    process_frame_h264,
+    &[
+      ("", "too small to contain a NAL unit"),
+      ("00", "too small to contain a NAL unit"),
+      ("0000", "too small to contain a NAL unit"),
+      // start code with no NAL unit header
+      ("00000001", "does not contain a NAL unit"),
+      // slice whose PPS ID runs past the end of the NAL unit
+      ("000000016100", "PPS ID overflows NAL unit"),
+      // PPS ID exp-golomb code is cut off by the next start code
+      ("0000000161680000000165b8", "PPS ID overflows NAL unit"),
+      ("000001050000000101", "PPS ID overflows NAL unit"),
+      // IDR NAL unit that is only its header byte
+      ("0000010500000101", "PPS ID overflows NAL unit"),
+      // PPS ID runs past the end of the frame
+      ("0000010510", "PPS ID overflows NAL unit"),
+      (
+        "0000016100000000",
+        "Unexpectedly large exponential golomb encoded value",
+      ),
+      (
+        "ab0000000161e0fafa",
+        "does not start with an Annex B start code",
+      ),
+      // length prefixed NAL units, the second length (261) reads as a start code
+      (
+        "0000000309f0aa0000010561e0fafa",
+        "does not start with an Annex B start code",
+      ),
+      // back to back start codes give a zero length non-VCL NAL unit
+      (
+        "0000000109f000000100000161e0fafa",
+        "NAL unit header is truncated",
+      ),
+    ],
+  );
+}
+
+/// libdave: [`CodecUtilsTests.H264ProcessesWellFormedFrame`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L490)
+#[test]
+fn h264_processes_well_formed_frame() {
+  expect_processes_frame(process_frame_h264, "0000000161e0fafafa", 6, "fafafa");
+}
+
+/// libdave: [`CodecUtilsTests.H264AcceptsLeadingZeroBytes`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L495)
+#[test]
+fn h264_accepts_leading_zero_bytes() {
+  expect_processes_frame(process_frame_h264, "00000000000161e0fafa", 6, "fafa");
+}
+
+/// libdave: [`CodecUtilsTests.H264KeepsTrailingOneByteNalUnit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L500)
+#[test]
+fn h264_keeps_trailing_one_byte_nal_unit() {
+  // end of sequence NAL units are only their header byte
+  let frame = from_hex("0000000161e0fafa0000010a");
+  let mut frame_processor = OutboundFrameProcessor::new();
+  assert!(process_frame_h264(&mut frame_processor, &frame));
+  assert_eq!(
+    frame_processor.unencrypted_bytes,
+    from_hex("0000000161e0000000010a")
+  );
+  assert_eq!(frame_processor.encrypted_bytes, from_hex("fafa"));
+}
+
+/// A subset of libdave's frames.
+///
+/// libdave: [`CodecUtilsTests.H265RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L511)
+#[test]
+fn h265_rejects_short_and_malformed_frames() {
+  expect_rejects_frames(
+    process_frame_h265,
+    &[
+      ("", "too small to contain a NAL unit"),
+      ("00", "too small to contain a NAL unit"),
+      ("0000", "too small to contain a NAL unit"),
+      // start code followed by one byte of the two byte NAL unit header
+      ("0000000140", "NAL unit header is truncated"),
+      ("000000010201abab00000102", "NAL unit header is truncated"),
+      (
+        "ab000000010201abab",
+        "does not start with an Annex B start code",
+      ),
+      // length prefixed NAL units, the second length (261) reads as a start code
+      (
+        "00000003460150000001050201abab",
+        "does not start with an Annex B start code",
+      ),
+    ],
+  );
+}
+
+/// libdave: [`CodecUtilsTests.H265ProcessesWellFormedFrame`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L535)
+#[test]
+fn h265_processes_well_formed_frame() {
+  expect_processes_frame(process_frame_h265, "000000010201abab", 6, "abab");
+}
+
+/// libdave: [`CodecUtilsTests.H265AcceptsLeadingZeroBytes`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L540)
+#[test]
+fn h265_accepts_leading_zero_bytes() {
+  expect_processes_frame(process_frame_h265, "0000000000010201abab", 6, "abab");
+}
+
+/// libdave: [`CodecUtilsTests.H264PassesThroughEncoderFrameLayouts`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L545)
+#[test]
+fn h264_passes_through_encoder_frame_layouts() {
+  // access unit delimiter and SEI ahead of an IDR slice
+  expect_passes_through_frame(
+    Codec::H264,
+    "0000000109f0 000000010605011a80 0000000165b8fafa",
+    "0000000109f0000000010605011a800000000165b8fafa",
+    "fafa",
+  );
+  // filler data after a slice, as emitted by CBR hardware encoders
+  expect_passes_through_frame(
+    Codec::H264,
+    "0000000161e0fafa 000000010cffffff80",
+    "0000000161e0fafa000000010cffffff80",
+    "fafa",
+  );
+  // trailing zero bytes between NAL units and at the end of the frame
+  expect_passes_through_frame(
+    Codec::H264,
+    "0000000161e0fafa00 0000000161e0abab0000",
+    "0000000161e0fafa000000000161e0abab0000",
+    "fafa00abab0000",
+  );
+  // three byte start codes
+  expect_passes_through_frame(
+    Codec::H264,
+    "00000109f0 00000165b8fafa",
+    "0000000109f00000000165b8fafa",
+    "fafa",
+  );
+}
+
+/// libdave: [`CodecUtilsTests.H265PassesThroughEncoderFrameLayouts`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L574)
+#[test]
+fn h265_passes_through_encoder_frame_layouts() {
+  // access unit delimiter, prefix SEI, IDR slice and suffix SEI
+  expect_passes_through_frame(
+    Codec::H265,
+    "00000001460150 000000014e0105011a80 000000012601afafaf 0000000150010401ab80",
+    "00000001460150000000014e0105011a80000000012601afafaf0000000150010401ab80",
+    "afafaf",
+  );
+  // filler data after a slice, as emitted by CBR hardware encoders
+  expect_passes_through_frame(
+    Codec::H265,
+    "000000010201abab 000000014c01ffffff80",
+    "000000010201abab000000014c01ffffff80",
+    "abab",
+  );
+  // trailing zero bytes between NAL units and at the end of the frame
+  expect_passes_through_frame(
+    Codec::H265,
+    "000000010201abab00 000000010201cdcd0000",
+    "000000010201abab00000000010201cdcd0000",
+    "abab00cdcd0000",
+  );
+  // nonzero temporal ID and three byte start codes
+  expect_passes_through_frame(
+    Codec::H265,
+    "00000146035000000102030abc",
+    "000000014603500000000102030abc",
+    "0abc",
+  );
+}
+
+/// A frame of length prefixed NAL units is not an Annex B frame. libdave covers this with the
+/// "length prefixed NAL units" frames of the two tests above. This frame is the case where it
+/// matters most, as the second length (268) reads as a start code followed by a filler data NAL
+/// unit, which is copied unencrypted.
+#[test]
+fn length_prefixed_frame_falls_back_to_full_encryption() {
+  let mut frame = from_hex("00000002 09f0 0000010c 65b8");
+  frame.resize(frame.len() + 0x10a, 0xab);
+
+  for codec in [Codec::H264, Codec::H265] {
+    let mut frame_processor = OutboundFrameProcessor::new();
+    frame_processor.process_frame(&frame, codec);
+    assert_eq!(ranges(&frame_processor), [], "codec: {codec:?}");
+    assert_eq!(frame_processor.encrypted_bytes, frame, "codec: {codec:?}");
+  }
 }

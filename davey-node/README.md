@@ -29,7 +29,7 @@ session.processProposals(
 );
 
 // Process a commit, then prepare its transition if it wasn't ignored
-if (session.processCommit(commitBuffer)) {
+if (session.processCommit(commitBuffer, recognizedUserIds)) {
   session.prepareTransition(transitionId, session.protocolVersion);
 }
 

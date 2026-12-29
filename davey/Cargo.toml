@@ -8,6 +8,8 @@ authors = ["Snazzah <me@snazzah.com>"]
 keywords = ["MLS", "Encryption", "E2EE", "Discord", "DAVE"]
 edition = "2024"
 rust-version = "1.94"
+# libdave's fuzz seeds are only test fixtures, corpus_regression skips itself without them
+exclude = ["tests/corpus/"]
 
 [dependencies]
 openmls = { features = ["js"], version = "0.10.0" }
