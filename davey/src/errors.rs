@@ -189,6 +189,8 @@ pub enum ProcessCommitError {
   UnexpectedContentType,
   #[error("commit was not sent by a member")]
   UnexpectedSenderType,
+  #[error("unexpected user in add proposal: {0}")]
+  UnexpectedUser(u64),
   #[error("failed to merge pending commit: {0}")]
   MergingPendingCommitFailed(#[from] MergePendingCommitError<MemoryStorageError>),
   #[error("failed to merge staged commit: {0}")]

@@ -265,12 +265,17 @@ class DaveSession:
         :param recognized_user_ids: The recognized user IDs expected to be in the welcomed group.
         """
         ...
-    def process_commit(self, commit: bytes) -> bool:
+    def process_commit(
+        self,
+        commit: bytes,
+        recognized_user_ids: Optional[List[int]] = None,
+    ) -> bool:
         """
         Process a commit. Afterwards, prepare the transition with `prepare_transition` to start using the new keys.
         See the [DAVE Protocol Whitepaper on opcode 29](https://daveprotocol.com/#dave_mls_announce_commit_transition-29) for technical details.
 
         :param commit: The commit to process.
+        :param recognized_user_ids: The recognized user IDs expected to be added by the commit.
         :returns: Whether the transition should be prepared.
         """
         ...

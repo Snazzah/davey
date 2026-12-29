@@ -135,7 +135,11 @@ fn establish_group(
   joiner: &mut DaveSession,
 ) {
   let commit_welcome = propose_add_and_commit(external_sender, creator, joiner);
-  assert!(creator.process_commit(&commit_welcome.commit).unwrap());
+  assert!(
+    creator
+      .process_commit(&commit_welcome.commit, None)
+      .unwrap()
+  );
   joiner
     .process_welcome(
       &commit_welcome
@@ -173,7 +177,7 @@ fn join_via_commit_and_welcome() {
   let commit_welcome = propose_add_and_commit(&external_sender, &mut a, &mut b);
 
   // the creator processes its own group-initialization commit
-  assert!(a.process_commit(&commit_welcome.commit).unwrap());
+  assert!(a.process_commit(&commit_welcome.commit, None).unwrap());
   assert_eq!(a.get_user_ids().unwrap().len(), 2);
 
   b.process_welcome(
@@ -245,7 +249,7 @@ fn commit_before_welcome_is_rejected() {
   // rather than applied to b's unrelated pending group
   // libdave: "Unexpected commit before welcome"
   assert!(matches!(
-    b.process_commit(&commit_welcome_a.commit),
+    b.process_commit(&commit_welcome_a.commit, None),
     Err(ProcessCommitError::CommitBeforeWelcome)
   ));
 }
@@ -276,7 +280,7 @@ fn own_commit_must_match_prepared_commit() {
   )
   .unwrap()
   .expect("a commit should be produced");
-  assert!(b.process_commit(&first_commit).unwrap());
+  assert!(b.process_commit(&first_commit, None).unwrap());
   let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C]));
 
@@ -284,7 +288,7 @@ fn own_commit_must_match_prepared_commit() {
   // it is the result of the second commit
   // libdave: "Handle own commits with caching"
   assert!(matches!(
-    a.process_commit(&first_commit),
+    a.process_commit(&first_commit, None),
     Err(ProcessCommitError::OwnCommitMismatch)
   ));
 }
@@ -320,11 +324,11 @@ fn own_latest_prepared_commit_uses_cached_state() {
   )
   .unwrap()
   .expect("a commit should be produced");
-  assert!(b.process_commit(&second_commit).unwrap());
+  assert!(b.process_commit(&second_commit, None).unwrap());
   let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C, USER_D]));
 
-  assert!(a.process_commit(&second_commit).unwrap());
+  assert!(a.process_commit(&second_commit, None).unwrap());
   let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_a, user_ids_b);
 
@@ -361,12 +365,12 @@ fn own_earlier_prepared_commit_uses_its_cached_state() {
     .expect("a commit should be produced");
 
   prepare_commit(&mut b, &propose_add_c, &[USER_A, USER_B, USER_C]);
-  assert!(b.process_commit(&first_commit).unwrap());
+  assert!(b.process_commit(&first_commit, None).unwrap());
   let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C]));
 
   // the voice gateway selected a's first commit even though a has since prepared two more
-  assert!(a.process_commit(&first_commit).unwrap());
+  assert!(a.process_commit(&first_commit, None).unwrap());
   let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_a, user_ids_b);
 
@@ -378,7 +382,7 @@ fn own_earlier_prepared_commit_uses_its_cached_state() {
   );
 
   // retained commits do not outlive the epoch they were prepared for
-  assert!(a.process_commit(&second_commit).is_err());
+  assert!(a.process_commit(&second_commit, None).is_err());
 }
 
 /// Like [`own_earlier_prepared_commit_uses_its_cached_state`], but with commits that carry an
@@ -396,10 +400,10 @@ fn own_earlier_prepared_commit_with_update_path_uses_its_cached_state() {
   assert_ne!(first_commit, second_commit);
 
   prepare_commit(&mut b, &propose_remove_c, &[USER_A, USER_B, USER_C]);
-  assert!(b.process_commit(&first_commit).unwrap());
+  assert!(b.process_commit(&first_commit, None).unwrap());
 
   // the voice gateway selected a's first commit even though a has since prepared another
-  assert!(a.process_commit(&first_commit).unwrap());
+  assert!(a.process_commit(&first_commit, None).unwrap());
   let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_a, HashSet::from([USER_A, USER_B]));
   assert_eq!(
@@ -440,17 +444,17 @@ fn own_commit_referencing_revoked_proposal_is_rejected() {
   // reject it just as any other member does
   // libdave: "Commit does not cover queued proposals"
   assert!(matches!(
-    a.process_commit(&second_commit),
+    a.process_commit(&second_commit, None),
     Err(ProcessCommitError::OwnCommitMismatch)
   ));
-  assert!(b.process_commit(&second_commit).is_err());
+  assert!(b.process_commit(&second_commit, None).is_err());
 
   // the first commit only references the add of c and remains valid after the revocation
-  assert!(b.process_commit(&first_commit).unwrap());
+  assert!(b.process_commit(&first_commit, None).unwrap());
   let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B, USER_C]));
 
-  assert!(a.process_commit(&first_commit).unwrap());
+  assert!(a.process_commit(&first_commit, None).unwrap());
   let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_a, user_ids_b);
 
@@ -491,14 +495,14 @@ fn retains_bounded_outbound_commits() {
 
   // the first two were evicted
   // libdave: "Handle own commits with caching"
-  assert!(a.process_commit(&commits[1]).is_err());
+  assert!(a.process_commit(&commits[1], None).is_err());
 
   prepare_commit(&mut b, &propose_remove_c, &[USER_A, USER_B, USER_C]);
-  assert!(b.process_commit(&commits[2]).unwrap());
+  assert!(b.process_commit(&commits[2], None).unwrap());
   let user_ids_b: HashSet<u64> = b.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_b, HashSet::from([USER_A, USER_B]));
 
-  assert!(a.process_commit(&commits[2]).unwrap());
+  assert!(a.process_commit(&commits[2], None).unwrap());
   let user_ids_a: HashSet<u64> = a.get_user_ids().unwrap().into_iter().collect();
   assert_eq!(user_ids_a, user_ids_b);
 
@@ -521,8 +525,8 @@ fn established_group_of_three(external_sender: &TestExternalSender) -> (DaveSess
   let propose_add_c = external_sender.propose_add(1, &c.create_key_package().unwrap());
   prepare_commit(&mut b, &propose_add_c, &[USER_A, USER_B, USER_C]);
   let add_commit = prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
-  assert!(a.process_commit(&add_commit).unwrap());
-  assert!(b.process_commit(&add_commit).unwrap());
+  assert!(a.process_commit(&add_commit, None).unwrap());
+  assert!(b.process_commit(&add_commit, None).unwrap());
 
   (a, b)
 }
@@ -546,6 +550,97 @@ fn revoke_last_queued_proposal(session: &DaveSession) -> Vec<u8> {
   VLBytes::new(proposal_ref).tls_serialize_detached().unwrap()
 }
 
+/// libdave: [`MlsSessionTests.SessionCommitRejectsAddOfNoLongerRecognizedUser`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L585)
+#[test]
+fn commit_rejects_add_of_no_longer_recognized_user() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  establish_group(&external_sender, &mut a, &mut b);
+
+  let proposal = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  prepare_commit(&mut a, &proposal, &[USER_A, USER_B, USER_C]);
+  let commit_b = prepare_commit(&mut b, &proposal, &[USER_A, USER_B, USER_C]);
+
+  // c disconnects after a queued its add, but the gateway announces b's commit anyway
+  // libdave: "Unexpected user ID in add proposal", "Commit includes invalid queued proposal"
+  assert!(matches!(
+    a.process_commit(&commit_b, Some(&[USER_A, USER_B])),
+    Err(ProcessCommitError::UnexpectedUser(USER_C))
+  ));
+  assert!(!a.get_user_ids().unwrap().contains(&USER_C));
+
+  assert!(
+    b.process_commit(&commit_b, Some(&[USER_A, USER_B, USER_C]))
+      .unwrap()
+  );
+  assert!(b.get_user_ids().unwrap().contains(&USER_C));
+}
+
+/// libdave: [`MlsSessionTests.SessionOwnCommitRejectsAddOfNoLongerRecognizedUser`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L617)
+#[test]
+fn own_commit_rejects_add_of_no_longer_recognized_user() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  establish_group(&external_sender, &mut a, &mut b);
+
+  let proposal = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  let commit_a = prepare_commit(&mut a, &proposal, &[USER_A, USER_B, USER_C]);
+
+  // libdave: "Unexpected user ID in add proposal", "Commit includes invalid queued proposal"
+  assert!(matches!(
+    a.process_commit(&commit_a, Some(&[USER_A, USER_B])),
+    Err(ProcessCommitError::UnexpectedUser(USER_C))
+  ));
+  assert!(!a.get_user_ids().unwrap().contains(&USER_C));
+}
+
+/// Like [`own_commit_rejects_add_of_no_longer_recognized_user`], but for an own commit that is
+/// no longer the latest one.
+#[test]
+fn own_earlier_commit_rejects_add_of_no_longer_recognized_user() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let (mut a, _b) = established_group_of_three(&external_sender);
+  let mut d = init_and_set_external_sender(USER_D, &external_sender, TEST_GROUP_ID);
+
+  // the removal gives the commits an update path, so the latest commit differs from the earlier one
+  let propose_remove_c = external_sender.propose_remove(2, LeafNodeIndex::new(2));
+  let propose_add_d = external_sender.propose_add(2, &d.create_key_package().unwrap());
+  let everyone = [USER_A, USER_B, USER_C, USER_D];
+  prepare_commit(&mut a, &propose_remove_c, &everyone);
+  let earlier_commit = prepare_commit(&mut a, &propose_add_d, &everyone);
+  let latest_commit = prepare_commit(&mut a, &empty_append(), &everyone);
+  assert_ne!(earlier_commit, latest_commit);
+
+  assert!(matches!(
+    a.process_commit(&earlier_commit, Some(&[USER_A, USER_B, USER_C])),
+    Err(ProcessCommitError::UnexpectedUser(USER_D))
+  ));
+  assert!(!a.get_user_ids().unwrap().contains(&USER_D));
+}
+
+/// libdave: [`MlsSessionTests.SessionCommitAcceptsExistingUnrecognizedLeaf`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L640)
+#[test]
+fn commit_accepts_existing_unrecognized_leaf() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &external_sender, TEST_GROUP_ID);
+  establish_group(&external_sender, &mut a, &mut b);
+
+  // b is no longer recognized, but the commit leaves b's leaf in place
+  let proposal = external_sender.propose_add(1, &c.create_key_package().unwrap());
+  let commit_a = prepare_commit(&mut a, &proposal, &[USER_A, USER_C]);
+
+  assert!(
+    a.process_commit(&commit_a, Some(&[USER_A, USER_C]))
+      .unwrap()
+  );
+}
+
 /// libdave: [`MlsSessionTests.SessionCommitWithoutQueuedProposalsFails`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/mls_session_tests.cpp#L183)
 #[test]
 fn commit_without_queued_proposals_fails() {
@@ -555,13 +650,13 @@ fn commit_without_queued_proposals_fails() {
 
   let commit_welcome = propose_add_and_commit(&external_sender, &mut a, &mut b);
 
-  assert!(a.process_commit(&commit_welcome.commit).unwrap());
+  assert!(a.process_commit(&commit_welcome.commit, None).unwrap());
 
   // a is in an established group with no queued proposals; a replayed commit
   // is a hard failure that should request a reset, not a silent ignore
   // libdave: "ProcessCommit called without queued proposals"
   assert!(matches!(
-    a.process_commit(&commit_welcome.commit),
+    a.process_commit(&commit_welcome.commit, None),
     Err(ProcessCommitError::NoQueuedProposals)
   ));
 }
@@ -578,7 +673,7 @@ fn commit_without_any_state_is_ignored() {
   // a session with no pending or established state ignores in-flight commits
   // (e.g. during a reset) instead of failing and causing thrashing
   let mut fresh = DaveSession::new(TEST_PROTOCOL_VERSION, USER_C, TEST_GROUP_ID, None).unwrap();
-  assert!(!fresh.process_commit(&commit_welcome.commit).unwrap());
+  assert!(!fresh.process_commit(&commit_welcome.commit, None).unwrap());
 }
 
 /// libdave: [`MlsSessionTests.SessionSetExternalSenderAfterJoinReportsError`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/mls_session_tests.cpp#L223)
@@ -590,7 +685,7 @@ fn set_external_sender_after_join_reports_error() {
 
   let commit_welcome = propose_add_and_commit(&external_sender, &mut a, &mut b);
 
-  assert!(a.process_commit(&commit_welcome.commit).unwrap());
+  assert!(a.process_commit(&commit_welcome.commit, None).unwrap());
 
   assert!(matches!(
     a.set_external_sender(&external_sender.marshalled_external_sender()),
@@ -613,7 +708,7 @@ fn changed_external_sender_discards_pending_commit() {
     .unwrap();
 
   assert!(!matches!(
-    a.process_commit(&stale_commit_welcome.commit),
+    a.process_commit(&stale_commit_welcome.commit, None),
     Ok(true)
   ));
 
@@ -642,7 +737,7 @@ fn repeated_external_sender_keeps_pending_commit() {
   a.set_external_sender(&external_sender.marshalled_external_sender())
     .unwrap();
 
-  assert!(a.process_commit(&commit_welcome.commit).unwrap());
+  assert!(a.process_commit(&commit_welcome.commit, None).unwrap());
 }
 
 /// libdave: [`MlsSessionTests.SessionProposalsWithoutStateReportsError`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/mls_session_tests.cpp#L250)
@@ -672,7 +767,7 @@ fn own_commit_with_update_path_must_match_prepared_commit() {
   prepare_commit(&mut a, &propose_add_c, &[USER_A, USER_B, USER_C]);
 
   assert!(matches!(
-    a.process_commit(&first_commit),
+    a.process_commit(&first_commit, None),
     Err(ProcessCommitError::OwnCommitMismatch)
   ));
 }
@@ -707,8 +802,8 @@ fn own_commit_with_revoked_proposal_must_match_prepared_commit() {
   let second_commit = prepare_commit(&mut a, &propose_add_d, &[USER_A, USER_B, USER_D]);
 
   assert!(matches!(
-    a.process_commit(&first_commit),
+    a.process_commit(&first_commit, None),
     Err(ProcessCommitError::OwnCommitMismatch)
   ));
-  assert!(a.process_commit(&second_commit).unwrap());
+  assert!(a.process_commit(&second_commit, None).unwrap());
 }

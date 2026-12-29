@@ -354,14 +354,31 @@ impl DaveSession {
 
   /// Process a commit. Afterwards, prepare the transition with {@link prepareTransition} to start using the new keys.
   /// @param commit The commit to process.
+  /// @param recognizedUserIds The recognized set of user IDs gathered from the voice gateway. Recommended to set so that the users added by the commit are checked against.
   /// @returns Whether the transition should be prepared.
   /// @throws Will throw an error if the commit is invalid. Send an [opcode 31: dave_mls_invalid_commit_welcome](https://daveprotocol.com/#dave_mls_invalid_commit_welcome-31) if this occurs.
   /// @see https://daveprotocol.com/#dave_mls_announce_commit_transition-29
   #[napi]
-  pub fn process_commit(&mut self, commit: Buffer) -> napi::Result<bool> {
+  pub fn process_commit(
+    &mut self,
+    commit: Buffer,
+    recognized_user_ids: Option<Vec<String>>,
+  ) -> napi::Result<bool> {
+    let uids_vec = if let Some(ids) = recognized_user_ids {
+      let mut parsed = Vec::with_capacity(ids.len());
+      for s in ids {
+        let id = s
+          .parse::<u64>()
+          .map_err(|_| napi_invalid_arg_error!("Invalid recognized user id"))?;
+        parsed.push(id);
+      }
+      Some(parsed)
+    } else {
+      None
+    };
     self
       .inner
-      .process_commit(&commit)
+      .process_commit(&commit, uids_vec.as_deref())
       .map_err(|err| napi_error!("Failed to process commit: {err:?}"))
   }
 

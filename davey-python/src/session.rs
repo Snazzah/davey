@@ -197,10 +197,15 @@ impl DaveSession {
     Ok(())
   }
 
-  fn process_commit(&mut self, commit: &[u8]) -> PyResult<bool> {
+  #[pyo3(signature = (commit, recognized_user_ids=None))]
+  fn process_commit(
+    &mut self,
+    commit: &[u8],
+    recognized_user_ids: Option<Vec<u64>>,
+  ) -> PyResult<bool> {
     self
       .inner
-      .process_commit(commit)
+      .process_commit(commit, recognized_user_ids.as_deref())
       .map_err(|err| py_value_error!("Failed to process commit: {err:?}"))
   }
 

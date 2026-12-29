@@ -717,11 +717,17 @@ impl DaveSession {
   }
 
   /// Process a commit from [dave_mls_announce_commit_transition (29)](https://daveprotocol.com/#dave_mls_announce_commit_transition-29).
+  /// If the user wants to validate that all users added by the commit are expected to be in the group, pass them in `recognized_user_ids`.
+  /// This is checked again here as users can leave after their add proposal was queued.
   /// Afterwards, prepare the transition with [Self::prepare_transition] to start using the new keys.
   /// Send a [dave_mls_invalid_commit_welcome (31)](https://daveprotocol.com/#dave_mls_invalid_commit_welcome-31) if the commit couldn't be processed.
   ///
   /// Returns `true` if the transition should be prepared, or `false` if the commit was ignored.
-  pub fn process_commit(&mut self, commit: &[u8]) -> Result<bool, ProcessCommitError> {
+  pub fn process_commit(
+    &mut self,
+    commit: &[u8],
+    recognized_user_ids: Option<&[u64]>,
+  ) -> Result<bool, ProcessCommitError> {
     let Some(group) = &mut self.group else {
       warn!("Ignoring commit without a group");
       return Ok(false);
@@ -789,6 +795,7 @@ impl DaveSession {
         return Err(ProcessCommitError::OwnCommitMismatch);
       }
       validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
+      validate_added_users(staged_commit, recognized_user_ids)?;
 
       debug!("Found an earlier own commit, merging its staged commit instead.");
       let Some(outbound_commit) = self.outbound_commits.remove(index) else {
@@ -811,12 +818,14 @@ impl DaveSession {
             return Err(ProcessCommitError::NoPendingCommit);
           };
           validate_staged_commit(group, staged_commit, group.own_leaf_index())?;
+          validate_added_users(staged_commit, recognized_user_ids)?;
           group.merge_pending_commit(&self.provider)?;
         }
         // openmls stages our own commits when they have no update path, even if they aren't pending.
         _ if is_own_leaf => return Err(own_commit_error()),
         ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
           validate_staged_commit(group, &staged_commit, committer)?;
+          validate_added_users(&staged_commit, recognized_user_ids)?;
           group.merge_staged_commit(&self.provider, *staged_commit)?;
         }
         _ => return Err(ProcessCommitError::ProcessedMessageNotStagedCommit),
@@ -1318,6 +1327,34 @@ fn validate_staged_commit(
     .update_path_leaf_node()
     .map(|leaf_node| (committer, leaf_node));
   validate_projected_roster(group, staged_commit.queued_proposals(), update_path)?;
+
+  Ok(())
+}
+
+/// Validates that a commit only adds users that are recognized.
+/// Members that are already in the group are not checked.
+fn validate_added_users(
+  staged_commit: &StagedCommit,
+  recognized_user_ids: Option<&[u64]>,
+) -> Result<(), ProcessCommitError> {
+  let Some(recognized_user_ids) = recognized_user_ids else {
+    return Ok(());
+  };
+
+  for add_proposal in staged_commit.add_proposals() {
+    let user_id = add_proposal
+      .add_proposal()
+      .key_package()
+      .leaf_node()
+      .credential()
+      .serialized_content()
+      .try_into()
+      .map(u64::from_be_bytes)
+      .map_err(RosterError::CredentialContentConvertFailed)?;
+    if !recognized_user_ids.contains(&user_id) {
+      return Err(ProcessCommitError::UnexpectedUser(user_id));
+    }
+  }
 
   Ok(())
 }
