@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "davey"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aead 0.5.2",
  "aes 0.8.4",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "davey-python"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "davey",
  "pyo3",
