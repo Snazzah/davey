@@ -385,7 +385,6 @@ fn own_earlier_prepared_commit_uses_its_cached_state() {
 /// update path. openmls signs deterministically, so two commits of the same add proposals are
 /// identical and the test above cannot tell an earlier commit from the latest one.
 #[test]
-#[ignore = "libdave parity: only the latest outbound commit is retained"]
 fn own_earlier_prepared_commit_with_update_path_uses_its_cached_state() {
   let external_sender = TestExternalSender::new(TEST_GROUP_ID);
   let (mut a, mut b) = established_group_of_three(&external_sender);
@@ -465,7 +464,6 @@ fn own_commit_referencing_revoked_proposal_is_rejected() {
 
 /// libdave: [`MlsSessionTests.SessionRetainsBoundedOutboundCommits`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L455)
 #[test]
-#[ignore = "libdave parity: only the latest outbound commit is retained"]
 fn retains_bounded_outbound_commits() {
   // libdave: `Session::kMaxRetainedOutboundCommits`
   const MAX_RETAINED_OUTBOUND_COMMITS: usize = 16;
