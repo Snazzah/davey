@@ -346,6 +346,21 @@ fn h264_accepts_leading_zero_bytes() {
   expect_processes_frame(process_frame_h264, "00000000000161e0fafa", 6, "fafa");
 }
 
+/// libdave: [`CodecUtilsTests.H264KeepsTrailingOneByteNalUnit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L500)
+#[test]
+#[ignore = "libdave parity: a trailing one byte NAL unit is dropped"]
+fn h264_keeps_trailing_one_byte_nal_unit() {
+  // end of sequence NAL units are only their header byte
+  let frame = from_hex("0000000161e0fafa0000010a");
+  let mut frame_processor = OutboundFrameProcessor::new();
+  assert!(process_frame_h264(&mut frame_processor, &frame));
+  assert_eq!(
+    frame_processor.unencrypted_bytes,
+    from_hex("0000000161e0000000010a")
+  );
+  assert_eq!(frame_processor.encrypted_bytes, from_hex("fafa"));
+}
+
 /// A subset of libdave's frames.
 ///
 /// libdave: [`CodecUtilsTests.H265RejectsShortAndMalformedFrames`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/codec_utils_tests.cpp#L511)
