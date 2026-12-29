@@ -422,7 +422,6 @@ fn changed_external_sender_discards_pending_commit() {
 
 /// libdave: [`MlsSessionTests.SessionRepeatedExternalSenderKeepsPendingCommit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L1187)
 #[test]
-#[ignore = "libdave parity: an unchanged external sender discards the pending group"]
 fn repeated_external_sender_keeps_pending_commit() {
   let external_sender = TestExternalSender::new(TEST_GROUP_ID);
   let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);

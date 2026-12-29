@@ -330,6 +330,7 @@ impl DaveSession {
   }
 
   /// Set the external sender this session will recieve from.
+  /// Setting the external sender the session already has keeps its pending group.
   /// See [dave_mls_external_sender_package (25)](https://daveprotocol.com/#dave_mls_external_sender_package-25).
   pub fn set_external_sender(
     &mut self,
@@ -339,13 +340,20 @@ impl DaveSession {
       return Err(SetExternalSenderError::AlreadyInGroup);
     }
 
+    let external_sender = ExternalSender::tls_deserialize_exact_bytes(external_sender_data)?;
+
+    // The voice gateway can send the same external sender again, which must not discard the
+    // proposals and the commit of the pending group
+    if self.group.is_some() && self.external_sender.as_ref() == Some(&external_sender) {
+      debug!("External sender unchanged, keeping pending group.");
+      return Ok(());
+    }
+
     // Delete group to avoid clashing
     if let Some(mut group) = self.group.take() {
       group.delete(self.provider.storage())?;
     }
     self.pending_commit_bytes = None;
-
-    let external_sender = ExternalSender::tls_deserialize_exact_bytes(external_sender_data)?;
 
     self.external_sender = Some(external_sender);
     debug!("External sender set.");
