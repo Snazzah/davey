@@ -388,6 +388,54 @@ fn set_external_sender_after_join_reports_error() {
   ));
 }
 
+/// libdave: [`MlsSessionTests.SessionChangedExternalSenderDiscardsPendingCommit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L1162)
+#[test]
+fn changed_external_sender_discards_pending_commit() {
+  let old_external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let new_external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &old_external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &old_external_sender, TEST_GROUP_ID);
+  let mut c = init_and_set_external_sender(USER_C, &new_external_sender, TEST_GROUP_ID);
+
+  let stale_commit_welcome = propose_add_and_commit(&old_external_sender, &mut a, &mut b);
+
+  a.set_external_sender(&new_external_sender.marshalled_external_sender())
+    .unwrap();
+
+  assert!(!matches!(
+    a.process_commit(&stale_commit_welcome.commit),
+    Ok(true)
+  ));
+
+  let stale_proposal = old_external_sender.propose_add(0, &b.create_key_package().unwrap());
+  assert!(
+    a.process_proposals(
+      ProposalsOperationType::APPEND,
+      &stale_proposal,
+      Some(&[USER_A, USER_B]),
+    )
+    .is_err()
+  );
+
+  establish_group(&new_external_sender, &mut a, &mut c);
+}
+
+/// libdave: [`MlsSessionTests.SessionRepeatedExternalSenderKeepsPendingCommit`](https://github.com/discord/libdave/blob/b5463c443df74db75a713c775b09a847621e6d62/cpp/test/mls_session_tests.cpp#L1187)
+#[test]
+#[ignore = "libdave parity: an unchanged external sender discards the pending group"]
+fn repeated_external_sender_keeps_pending_commit() {
+  let external_sender = TestExternalSender::new(TEST_GROUP_ID);
+  let mut a = init_and_set_external_sender(USER_A, &external_sender, TEST_GROUP_ID);
+  let mut b = init_and_set_external_sender(USER_B, &external_sender, TEST_GROUP_ID);
+
+  let commit_welcome = propose_add_and_commit(&external_sender, &mut a, &mut b);
+
+  a.set_external_sender(&external_sender.marshalled_external_sender())
+    .unwrap();
+
+  assert!(a.process_commit(&commit_welcome.commit).unwrap());
+}
+
 /// libdave: [`MlsSessionTests.SessionProposalsWithoutStateReportsError`](https://github.com/discord/libdave/blob/8de72b1f8a2ac3c5a5270755bb8091a62e3c6169/cpp/test/mls_session_tests.cpp#L250)
 #[test]
 fn proposals_without_state_reports_error() {
