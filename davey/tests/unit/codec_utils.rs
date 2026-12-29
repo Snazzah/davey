@@ -480,3 +480,41 @@ fn length_prefixed_frame_falls_back_to_full_encryption() {
     assert_eq!(frame_processor.encrypted_bytes, frame, "codec: {codec:?}");
   }
 }
+
+/// Frames that are too small to hold their VP8 payload header are fully encrypted.
+#[test]
+fn vp8_truncated_header() {
+  for hex in ["", "00", "100000", "100000112233445566"] {
+    let frame_processor = process(hex, Codec::VP8);
+    assert_eq!(ranges(&frame_processor), [], "frame: {hex:?}");
+    assert_eq!(frame_processor.encrypted_bytes, from_hex(hex));
+  }
+}
+
+#[test]
+fn vp8_minimum_size_header() {
+  let key_frame = process("10000011223344556677", Codec::VP8);
+  assert_eq!(ranges(&key_frame), [(0, 10)]);
+
+  let delta_frame = process("01", Codec::VP8);
+  assert_eq!(ranges(&delta_frame), [(0, 1)]);
+}
+
+/// Frames with a start code inside of a NAL unit header are fully encrypted.
+#[test]
+fn h265_truncated_nal_unit_header() {
+  for hex in [
+    // no header, three and four byte start codes
+    "000001000001020155",
+    "00000100000001020155",
+    // one byte header, VCL and non-VCL
+    "00000102000001020155",
+    "00000140000001020155",
+    // after a valid NAL unit
+    "0000010201ab00000102000001020155",
+  ] {
+    let frame_processor = process(hex, Codec::H265);
+    assert_eq!(ranges(&frame_processor), [], "frame: {hex:?}");
+    assert_eq!(frame_processor.encrypted_bytes, from_hex(hex));
+  }
+}

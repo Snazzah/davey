@@ -230,6 +230,11 @@ pub fn process_frame_h265(processor: &mut OutboundFrameProcessor, frame: &[u8]) 
       None => frame.len(),
     };
 
+    if next_nalu_start < nal_unit_start_index + NAL_UNIT_HEADER_SIZE {
+      warn!("Malformed H265 frame: NAL unit header is truncated");
+      return false;
+    }
+
     if nal_type < NAL_TYPE_VCL_CUTOFF {
       // found a VCL NAL, encrypt the payload only
       processor.add_unencrypted_bytes(&frame[nal_unit_start_index..][..NAL_UNIT_HEADER_SIZE]);
@@ -264,11 +269,21 @@ pub fn process_frame_vp8(processor: &mut OutboundFrameProcessor, frame: &[u8]) -
   // if this is a delta frame the depacketizer only needs the first byte of the payload
   // header (since that's where the key frame flag is)
 
-  let unencrypted_header_bytes: usize = if frame[0] & 0x01 == 0 {
+  let Some(first_byte) = frame.first() else {
+    warn!("VP8 frame is empty");
+    return false;
+  };
+
+  let unencrypted_header_bytes: usize = if first_byte & 0x01 == 0 {
     KEY_FRAME_UNENCRYPTED_BYTES
   } else {
     DELTA_FRAME_UNENCRYPTED_BYTES
   };
+
+  if frame.len() < unencrypted_header_bytes {
+    warn!("VP8 frame is too small to contain its payload header");
+    return false;
+  }
 
   processor.add_unencrypted_bytes(&frame[..unencrypted_header_bytes]);
   processor.add_encrypted_bytes(&frame[unencrypted_header_bytes..]);

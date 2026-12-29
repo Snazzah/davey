@@ -303,3 +303,39 @@ fn new_domain_install_restarts_nonce_sequence() {
     truncated_nonce_of(&first_domain_frame)
   );
 }
+
+/// Encrypts every short frame made of bytes that are significant to the codec parsers,
+/// none of them should panic.
+#[test]
+fn malformed_frames_do_not_panic() {
+  const BYTES: [u8; 5] = [0x00, 0x01, 0x02, 0x40, 0xff];
+  const MAX_FRAME_SIZE: u32 = 5;
+
+  let mut encryptor = Encryptor::new();
+  encryptor.set_key_ratchet(static_key_ratchet(USER_ID));
+
+  let mut encrypted_frame = Vec::new();
+  for codec in [
+    Codec::OPUS,
+    Codec::VP8,
+    Codec::VP9,
+    Codec::H264,
+    Codec::H265,
+    Codec::AV1,
+  ] {
+    // a leading start code lets short frames reach the NAL unit parsers
+    for prefix in [&[][..], &[0x00, 0x00, 0x01]] {
+      for size in 0..=MAX_FRAME_SIZE {
+        for mut n in 0..BYTES.len().pow(size) {
+          let mut frame = prefix.to_vec();
+          for _ in 0..size {
+            frame.push(BYTES[n % BYTES.len()]);
+            n /= BYTES.len();
+          }
+          // frames can still be rejected with an error
+          let _ = encryptor.encrypt_to_vec(&MediaType::VIDEO, codec, &frame, &mut encrypted_frame);
+        }
+      }
+    }
+  }
+}

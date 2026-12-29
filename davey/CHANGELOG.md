@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - A trailing H.264 NAL unit that is only its header byte is no longer dropped. (parity with [libdave](https://github.com/discord/libdave/commit/49c359cb86b7a04c60946f6cdbf51e75ff5894a3)) ([#36](https://github.com/Snazzah/davey/pull/36))
 - `DaveSession::set_external_sender` now keeps the pending group, with its queued proposals and pending commit, when given the external sender it already has. Invalid data no longer discards the pending group either. (parity with [libdave](https://github.com/discord/libdave/commit/95549c90bb8db7668e45494382d919165b0b0e5c)) ([#36](https://github.com/Snazzah/davey/pull/36))
 - Own commits created earlier in an epoch are now accepted as long as they cover exactly the queued proposals, instead of only the latest one. Up to 16 are kept per epoch. (parity with [libdave](https://github.com/discord/libdave/commit/785b86ba92498b719f8cdb320b1653cf53657794)) ([#36](https://github.com/Snazzah/davey/pull/36))
+- Encrypting an empty or truncated VP8 frame, or an H.265 frame with a truncated NAL unit header, no longer panics. These frames are now fully encrypted, matching libdave. (ref: https://github.com/Snazzah/davey/security/advisories/GHSA-jmjf-m293-6gpg)
 
 ## 0.3.0 - 2026-12-28
 
